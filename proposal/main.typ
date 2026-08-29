@@ -14,8 +14,7 @@
 
 = Background
 
-In photo editing, a common task is to cut out a subject from one image and place it onto a different background. However, this results in discontinuous edges and a lack of photorealism.
-
+In image editing, a common task is to extract a foreground object from one image and composite it onto a different background. A direct cut-and-paste operation often produces visible seams because the intensity, illumination, and gradients of the source and target images do not match at the boundary. Although techniques such as feathering can soften the boundary, they do not ensure gradient continuity or preserve the visual structure of the target image. Poisson image editing addresses this problem by reconstructing the pasted region so that its gradients are consistent with the source while satisfying the boundary conditions imposed by the target.
 #figure(
   image("images/cloning.png", width: 60%),
   caption: [
@@ -25,9 +24,12 @@ In photo editing, a common task is to cut out a subject from one image and place
 
 A photo editor, in the above example, would have to color grade the subjects to match the water in the background and possibly feather the masks.
 
-= Objective - Implementing Poisson image editing
+
+= Objective - Implementing and Analyzing Poisson image editing
 
 The paper linked #link("https://www.cs.jhu.edu/~misha/Fall07/Papers/Perez03")[here] proposes a method to seamlessly clone a subject from one image to another.
+
+The objective of this project is to implement and analyze the Poisson image editing framework proposed in the reference paper. The implementation will solve the Poisson equation subject to appropriate boundary conditions to enable seamless transfer of image gradients between a source region and a target image. We will implement and demonstrate multiple operations described in the paper, including seamless cloning, mixed cloning, texture flattening, and seamless tiling.
 
 #figure(
   image("images/seamless-cloning.png", width: 80%),
@@ -40,20 +42,141 @@ We aim to implement the method proposed in the paper.
 
 = Methodology
 
-The paper takes a completely algorithmic approach to the problem. No machine learning is involved.
+The project will implement Poisson image editing as a gradient-domain image processing technique. Given a source region $Omega$, a target image, and a guidance vector field $bold(v)$, the desired output image $f$ is obtained by minimizing the difference between the gradient of $f$ and the guidance field:
 
-The idea is to interpolate the gradients of the source image into the target image. One of the solutions to the "guided interpolation" problem in vector fields is to solve the Poisson equation.
+$ 
+  min_f integral_Omega |nabla f - bold(v)|^2 dif x
+$
+
+The corresponding Euler--Lagrange equation is the Poisson equation:
+
+$
+  Delta f = nabla dot bold(v)
+$
+
+subject to boundary conditions obtained from the target image. 
+
+ The method does not involve machine learning
+and instead formulates image editing as a guided interpolation problem.
+
+The implementation will reproduce the method described in the paper and will
+be used to demonstrate the different image editing operations presented in
+the paper, including seamless cloning, mixed cloning, texture flattening, and
+seamless tiling.
 
 #figure(
   image("images/guided-interpolation.png", width: 70%),
 )
 
+
+
+= Implementation Pipeline
+
+1. Load the source and target images.
+2. Select or obtain the source mask.
+3. Align the source region with the target.
+4. Construct the guidance field.
+5. Discretize the Poisson equation.
+6. Construct the sparse linear system.
+7. Solve for the unknown pixel intensities.
+8. Insert the reconstructed region into the target image.
+9. Compare the result with direct cut-and-paste and OpenCV's built-in implementation.
+10. Display the results through the GUI.
+
+#v(2em)
+
+#align(center)[
+  #block(
+    width: 70%,
+    inset: 10pt,
+    stroke: 1pt,
+    radius: 4pt,
+  )[
+    *Image Editing Problem*
+  ]
+
+  #v(8pt)
+  ↓
+  #v(8pt)
+
+  #block(
+    width: 70%,
+    inset: 10pt,
+    stroke: 1pt,
+    radius: 4pt,
+  )[
+    *Guided Interpolation*
+  ]
+
+  #v(8pt)
+  ↓
+  #v(8pt)
+
+  #block(
+    width: 70%,
+    inset: 10pt,
+    stroke: 1pt,
+    radius: 4pt,
+  )[
+    *Poisson Equation*
+  ]
+
+  #v(8pt)
+  ↓
+  #v(8pt)
+
+  #block(
+    width: 70%,
+    inset: 10pt,
+    stroke: 1pt,
+    radius: 4pt,
+  )[
+    *Discretized Poisson Solution*
+  ]
+
+  #v(8pt)
+  ↓
+  #v(8pt)
+
+  #block(
+    width: 70%,
+    inset: 10pt,
+    stroke: 1pt,
+    radius: 4pt,
+  )[
+    *Image Reconstruction*
+  ]
+
+  #v(8pt)
+  ↓
+  #v(8pt)
+
+  #block(
+    width: 70%,
+    inset: 10pt,
+    stroke: 1pt,
+    radius: 4pt,
+  )[
+    *Seamless Image Editing*
+  ]
+]
+
 = Deliverables
 
-- An in-depth explanation of the algorithm, the intuition and math behind it in the form of a PDF report and a slideshow.
-- Implementation of the algorithm proposed in the paper, in Python using NumPy and OpenCV.
+- Mathematical and technical analysis:
+  - Detailed explanation of gradient-domain image processing.
+  - Derivation of the Poisson formulation.
+  - Explanation of boundary conditions and the numerical solution.
+  - PDF report and presentation.
+- Software implementation:
+  - Python implementation using NumPy and OpenCV.
+  - Custom implementation of the Poisson image editing algorithm.
+  - Construction and solution of the resulting sparse linear system.
 - A GUI to allow users to test the functionalities exposed in the paper, which includes but is not limited to:
   - Seamless cloning
   - Mixed cloning
   - Texture flattening
   - Seamless tiling
+- Experimental evaluation
+  - Comparison with direct cut-and-paste.
+  - Comparison between different Poisson editing modes.
