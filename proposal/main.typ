@@ -1,4 +1,4 @@
-#show title: set text(font: "Google sans", size: 25pt)
+#show title: set text(font: "Google sans", size: 20pt)
 #show title: set align(center)
 
 #set text(font: "Google sans", size: 11pt)
@@ -8,7 +8,7 @@
 
 #title[Project proposal - Digital image processing]
 
-#align(center)[#text("Gautam Bhetanabhotla (2023101032), Bhuvi (2023112015)", font: "Google sans", size: 14pt)]
+#align(center)[#text("Gautam Bhetanabhotla (2023101032), Bhuvi (2023112015)", font: "Google sans", size: 13pt)]
 
 #text("")
 
@@ -48,7 +48,7 @@ $
   min_f integral_Omega |nabla f - bold(v)|^2 dif x
 $
 
-The corresponding Euler--Lagrange equation is the Poisson equation:
+The corresponding Euler-Lagrange equation is the Poisson equation:
 
 $
   Delta f = nabla dot bold(v)
@@ -85,81 +85,44 @@ seamless tiling.
 
 #v(2em)
 
-#align(center)[
-  #block(
-    width: 70%,
-    inset: 10pt,
-    stroke: 1pt,
-    radius: 4pt,
+#[
+  #let spacing = 6pt
+  #let radius = 4pt
+  #let width = 70%
+  #let inset = 10pt
+  #let stroke = 1pt
+
+  #let flowchartblock(title) = [#block(
+    width: width,
+    inset: inset,
+    stroke: stroke,
+    radius: radius,
   )[
-    *Image Editing Problem*
+    *#title*
+  ]]
+
+  #let arrow = [
+    #v(spacing)
+    ↓
+    #v(spacing)
   ]
 
-  #v(8pt)
-  ↓
-  #v(8pt)
-
-  #block(
-    width: 70%,
-    inset: 10pt,
-    stroke: 1pt,
-    radius: 4pt,
-  )[
-    *Guided Interpolation*
-  ]
-
-  #v(8pt)
-  ↓
-  #v(8pt)
-
-  #block(
-    width: 70%,
-    inset: 10pt,
-    stroke: 1pt,
-    radius: 4pt,
-  )[
-    *Poisson Equation*
-  ]
-
-  #v(8pt)
-  ↓
-  #v(8pt)
-
-  #block(
-    width: 70%,
-    inset: 10pt,
-    stroke: 1pt,
-    radius: 4pt,
-  )[
-    *Discretized Poisson Solution*
-  ]
-
-  #v(8pt)
-  ↓
-  #v(8pt)
-
-  #block(
-    width: 70%,
-    inset: 10pt,
-    stroke: 1pt,
-    radius: 4pt,
-  )[
-    *Image Reconstruction*
-  ]
-
-  #v(8pt)
-  ↓
-  #v(8pt)
-
-  #block(
-    width: 70%,
-    inset: 10pt,
-    stroke: 1pt,
-    radius: 4pt,
-  )[
-    *Seamless Image Editing*
+  #align(center)[
+    #flowchartblock("Image editing problem")
+    #arrow
+    #flowchartblock("Guided interpolation")
+    #arrow
+    #flowchartblock("Poisson equation")
+    #arrow
+    #flowchartblock("Discretized Poisson solution")
+    #arrow
+    #flowchartblock("Image reconstruction")
+    #arrow
+    #flowchartblock("Seamless image editing")
   ]
 ]
+
+#text("\n\n\n\n")
 
 = Deliverables
 
@@ -180,3 +143,6 @@ seamless tiling.
 - Experimental evaluation
   - Comparison with direct cut-and-paste.
   - Comparison between different Poisson editing modes.
+  - Runtime analysis of each stage in the pipeline
+
+Our project will be implemented only using the basic libraries mentioned above. There is one existing implementation at https://github.com/cheind/poisson-image-editing which is written in C++. We will be running performance comparisons against that as well. We will in no way be copying code from that implementation.
