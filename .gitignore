@@ -1,2 +1,11 @@
 paper.pdf
 proposal/main.pdf
+report/main.pdf
+report/data
+__pycache__/
+.pytest_cache/
+report/figures/**/*.jpg
+report/figures/**/*.png
+report/figures/**/*.npy
+report/figures/**/*.svg
+.stamps/

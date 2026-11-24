@@ -1,0 +1,353 @@
+"""Qualitative figures and quality metrics for the report.
+
+    python -m experiments.figures
+
+writes image panels to ``report/figures/`` and metrics to ``report/data/``.
+Every figure is produced from the scenes in :mod:`experiments.scenes`, i.e.
+from exactly the inputs that the GUI's *Examples* menu loads.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Callable
+
+import cv2
+import numpy as np
+
+import lib
+from lib.guidance import gradient
+from lib.masks import draw_outline
+from lib.metrics import band_energy, composite_field, guidance_energy, laplacian_residual, psnr
+
+from .scenes import ROOT, load_scenes, write_presets
+
+FIGURES = ROOT / "report" / "figures"
+DATA = ROOT / "report" / "data"
+BAND = 12  # width (px) of the band around Ω used by the quality metric
+
+OUTLINE = (255, 64, 64)
+OUTLINE_2 = (64, 220, 255)
+
+
+def save(name: str, image: np.ndarray, box: tuple[int, int, int, int] | None = None) -> None:
+    """Save a panel (optionally cropped to ``box = (y0, y1, x0, x1)``)."""
+    img = lib.to_uint8(image)
+    if box is not None:
+        y0, y1, x0, x1 = box
+        img = img[y0:y1, x0:x1]
+    path = FIGURES / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if img.ndim == 3:
+        img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    params = [cv2.IMWRITE_JPEG_QUALITY, 93] if path.suffix == ".jpg" else []
+    cv2.imwrite(str(path), img, params)
+
+
+def timed(fn: Callable[[], np.ndarray], repeats: int = 3) -> tuple[np.ndarray, float]:
+    """Run ``fn`` a few times; return its output and the median wall time."""
+    times, out = [], None
+    for _ in range(repeats):
+        start = time.perf_counter()
+        out = fn()
+        times.append(time.perf_counter() - start)
+    return out, float(np.median(times))
+
+
+def placed_mask(scene, data) -> np.ndarray:
+    roi, _, omega = lib.align_source(data["source"], data["source_mask"],
+                                     data["target"].shape, scene.offset)
+    full = np.zeros(data["target"].shape[:2], bool)
+    full[roi] = omega
+    return full
+
+
+def write_json(name: str, payload) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / name).write_text(json.dumps(payload, indent=2) + "\n")
+
+
+# --------------------------------------------------------------------------- cloning
+
+
+def cloning_comparison(scene, data) -> dict:
+    """Seamless cloning against the baselines, with the energy of eq. (6)."""
+    src, dst, mask, off = data["source"], data["target"], data["source_mask"], scene.offset
+    methods: dict[str, Callable[[], np.ndarray]] = {
+        "Cut and paste": lambda: lib.naive_paste(src, dst, mask, off),
+        "Feathering": lambda: lib.feathered_paste(src, dst, mask, off, radius=6),
+        "Laplacian pyramid": lambda: lib.pyramid_blend(src, dst, mask, off, levels=5),
+        "OpenCV seamlessClone": lambda: lib.opencv_seamless_clone(src, dst, mask, off),
+        "Poisson (ours)": lambda: lib.seamless_clone(src, dst, mask, off).image,
+    }
+    full_mask = placed_mask(scene, data)
+    g_full = lib.image.as_float(dst).copy()
+    roi, g_roi, _ = lib.align_source(src, mask, dst.shape, off)
+    g_full[roi] = lib.image.as_float(g_roi)
+    ideal = composite_field(g_full, dst, full_mask)
+    rows, outputs = [], {}
+    for name, fn in methods.items():
+        out, seconds = timed(fn)
+        outputs[name] = out
+        e = band_energy(out, full_mask, ideal, band=BAND)
+        eq6 = guidance_energy(out, full_mask, gradient(g_full))
+        lap = laplacian_residual(out, full_mask, ideal, band=BAND)
+        rows.append({"method": name, **e.as_dict(), "eq6_energy": eq6.energy,
+                     "laplacian": lap, "ms": seconds * 1e3})
+    ours = outputs["Poisson (ours)"]
+    for row in rows:
+        row["psnr_vs_ours"] = None if row["method"] == "Poisson (ours)" else \
+            psnr(outputs[row["method"]], ours)
+    return {"scene": scene.key, "title": scene.title, "unknowns": int(full_mask.sum()),
+            "rows": rows, "outputs": outputs}
+
+
+def fig_insertion(scenes) -> dict:
+    s = scenes["galaxy_sky"]
+    d = s.load()
+    cmp = cloning_comparison(s, d)
+    out = cmp.pop("outputs")
+    save("insertion/source.jpg", draw_outline(d["source"], d["source_mask"], OUTLINE, 2))
+    save("insertion/target.jpg", d["target"])
+    names = {"Cut and paste": "naive", "Feathering": "feathered",
+             "Laplacian pyramid": "pyramid", "OpenCV seamlessClone": "opencv",
+             "Poisson (ours)": "poisson"}
+    box = (0, 165, 165, 345)
+    for k, v in names.items():
+        save(f"insertion/{v}.jpg", out[k], box)
+    save("insertion/poisson_full.jpg", out["Poisson (ours)"])
+    save("insertion/naive_full.jpg", out["Cut and paste"])
+
+    # the correction f~ = f - g is a membrane (eq. 5): show its luminance
+    res = lib.seamless_clone(d["source"], d["target"], d["source_mask"], s.offset)
+    roi, g, omega = lib.align_source(d["source"], d["source_mask"], d["target"].shape, s.offset)
+    corr = lib.luminance(res.values) - lib.luminance(lib.image.as_float(g))
+    write_json("correction.json", {"min": float(corr[omega].min()), "max": float(corr[omega].max())})
+    np.save(FIGURES / "insertion" / "correction.npy", np.where(omega, corr, np.nan))
+    save("insertion/g_roi.jpg", g)
+    save("insertion/f_roi.jpg", res.values)
+    return cmp
+
+
+def fig_concealment(scenes) -> list[dict]:
+    tables = []
+    s = scenes["remove_tower"]
+    d = s.load()
+    cmp = cloning_comparison(s, d)
+    out = cmp.pop("outputs")
+    tables.append(cmp)
+    marked = draw_outline(d["target"], d["source_mask"], OUTLINE_2, 2)
+    marked = draw_outline(marked, placed_mask(s, d), OUTLINE, 2)
+    save("concealment/input.jpg", marked)
+    save("concealment/naive.jpg", out["Cut and paste"])
+    save("concealment/poisson.jpg", out["Poisson (ours)"])
+    save("concealment/opencv.jpg", out["OpenCV seamlessClone"])
+
+    # mission patch: membrane interpolation (v = 0) against guided interpolation
+    s = scenes["remove_patch"]
+    d = s.load()
+    cmp = cloning_comparison(s, d)
+    out = cmp.pop("outputs")
+    tables.append(cmp)
+    dest = placed_mask(s, d)
+    box = (300, 512, 30, 260)
+    marked = draw_outline(d["target"], dest, OUTLINE, 2)
+    marked = draw_outline(marked, d["source_mask"], OUTLINE_2, 2)
+    save("membrane/input.jpg", marked, box)
+    save("membrane/membrane.jpg", lib.membrane_fill(d["target"], dest).image, box)
+    save("membrane/naive.jpg", out["Cut and paste"], box)
+    save("membrane/poisson.jpg", out["Poisson (ours)"], box)
+    return tables
+
+
+def fig_mixing(scenes) -> None:
+    s = scenes["wall_writing"]
+    d = s.load()
+    src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+    box = (165, 335, 70, 430)
+    save("wall/source.jpg", draw_outline(src, mask, OUTLINE, 2))
+    save("wall/target.jpg", dst, box)
+    save("wall/naive.jpg", lib.naive_paste(src, dst, mask, off), box)
+    save("wall/seamless.jpg", lib.seamless_clone(src, dst, mask, off).image, box)
+    save("wall/averaged.jpg", lib.blended_clone(src, dst, mask, off, weight=0.5).image, box)
+    save("wall/mixed.jpg", lib.mixed_clone(src, dst, mask, off).image, box)
+    save("wall/opencv_mixed.jpg", lib.opencv_seamless_clone(src, dst, mask, off, "mixed"), box)
+
+    s = scenes["galaxy_tower"]
+    d = s.load()
+    src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+    box = (55, 255, 350, 545)
+    save("tower/naive.jpg", lib.naive_paste(src, dst, mask, off), box)
+    save("tower/seamless.jpg", lib.seamless_clone(src, dst, mask, off).image, box)
+    save("tower/mixed.jpg", lib.mixed_clone(src, dst, mask, off).image, box)
+
+
+def fig_monochrome(scenes) -> dict:
+    """Colour vs monochrome transfer; the chroma shift is the mean CIELAB
+    distance in (a*, b*) between the result and the destination inside Ω."""
+    shifts = {}
+    for key, box, folder in (("emblem_shoulder", (225, 375, 0, 180), "monochrome"),
+                             ("fur_suit", (215, 395, 20, 260), "monochrome_fur")):
+        s = scenes[key]
+        d = s.load()
+        src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+        colour = lib.seamless_clone(src, dst, mask, off).image
+        mono = lib.monochrome_transfer(src, dst, mask, off).image
+        marked = draw_outline(src, mask, OUTLINE, 2)
+        if src is dst or key == "emblem_shoulder":
+            marked = draw_outline(marked, placed_mask(s, d), OUTLINE_2, 2)
+        save(f"{folder}/source.jpg", marked)
+        save(f"{folder}/naive.jpg", lib.naive_paste(src, dst, mask, off), box)
+        save(f"{folder}/colour.jpg", colour, box)
+        save(f"{folder}/mono.jpg", mono, box)
+        full = placed_mask(s, d)
+        lab_dst = cv2.cvtColor(dst, cv2.COLOR_RGB2LAB).astype(float)
+
+        def chroma_shift(img, full=full, lab_dst=lab_dst):
+            diff = cv2.cvtColor(img, cv2.COLOR_RGB2LAB).astype(float)[..., 1:] - lab_dst[..., 1:]
+            return float(np.sqrt((diff**2).sum(-1))[full].mean())
+
+        shifts[key] = {"colour": chroma_shift(colour), "monochrome": chroma_shift(mono)}
+    write_json("monochrome.json", shifts)
+    return shifts
+
+
+# --------------------------------------------------------------------------- selection editing
+
+
+def fig_selection_editing(scenes) -> dict:
+    info = {}
+    s = scenes["flatten_face"]
+    d = s.load()
+    img, mask = d["target"], d["target_mask"]
+    box = (20, 210, 140, 310)
+    res = lib.texture_flatten(img, mask, **s.params)
+    edges = np.zeros(img.shape[:2], bool)
+    edges[res.roi] = res.extra["edges"] & res.mask
+    edge_img = np.full(img.shape, 255, np.uint8)
+    edge_img[edges] = (20, 20, 20)
+    edge_img = draw_outline(edge_img, mask, OUTLINE, 1)
+    save("flatten/input.jpg", draw_outline(img, mask, OUTLINE, 2), box)
+    save("flatten/edges.png", edge_img, box)
+    save("flatten/poisson.jpg", res.image, box)
+    save("flatten/strong.jpg", lib.texture_flatten(img, mask, low_threshold=60,
+                                                    high_threshold=150).image, box)
+    save("flatten/opencv.jpg", lib.opencv_texture_flattening(img, mask), box)
+    info["flatten_edge_fraction"] = float(edges[mask].mean())
+
+    for key, box in (("helmet_glare", (378, 502, 298, 428)), ("spoon_glare", (228, 342, 308, 424))):
+        s = scenes[key]
+        d = s.load()
+        img, mask = d["target"], d["target_mask"]
+        res = lib.illumination_change(img, mask, **s.params)
+        save(f"illumination/{key}_input.jpg", draw_outline(img, mask, OUTLINE, 1), box)
+        save(f"illumination/{key}_poisson.jpg", res.image, box)
+        save(f"illumination/{key}_opencv.jpg", lib.opencv_illumination_change(img, mask), box)
+        info[f"{key}_alpha"] = [float(a) for a in res.extra["alpha"]]
+
+    s = scenes["red_rocket"]
+    d = s.load()
+    img, mask = d["target"], d["target_mask"]
+    box = (95, 365, 245, 405)
+    p = s.params
+    save("color/input.jpg", draw_outline(img, mask, OUTLINE, 2), box)
+    save("color/red.jpg", lib.color_change(img, mask, (p["red"], p["green"], p["blue"])).image, box)
+    save("color/blue.jpg", lib.color_change(img, mask, (0.5, 0.9, 1.7)).image, box)
+    save("color/opencv.jpg", lib.opencv_color_change(img, mask, (p["red"], p["green"], p["blue"])), box)
+    # the same recolouring fails on the suit, whose selection boundary lies on the suit itself
+    ast = lib.load_image(ROOT / "samples" / "astronaut.png")
+    suit = lib.polygon_mask(ast.shape, [(30, 240), (120, 195), (170, 240), (250, 290), (300, 250),
+                                        (350, 300), (370, 420), (330, 512), (20, 512), (10, 400)])
+    save("color/suit_input.jpg", draw_outline(ast, suit, OUTLINE, 2))
+    save("color/suit_poisson.jpg", lib.color_change(ast, suit, (0.45, 0.8, 1.6)).image)
+    save("color/suit_direct.jpg", np.where(suit[..., None], np.clip(ast * np.array([0.45, 0.8, 1.6]), 0, 255), ast))
+
+    for key in ("cat_eyes", "coffee_cup"):
+        s = scenes[key]
+        d = s.load()
+        res = lib.decolorize_background(d["target"], d["target_mask"])
+        save(f"decolorize/{key}_input.jpg", draw_outline(d["target"], d["target_mask"], OUTLINE, 2))
+        save(f"decolorize/{key}.jpg", res.image)
+        naive = np.where(d["target_mask"][..., None], d["target"],
+                         lib.image.gray3(d["target"]))
+        save(f"decolorize/{key}_naive.jpg", naive)
+
+    for key in ("tile_fur", "tile_wood"):
+        s = scenes[key]
+        d = s.load()
+        img, mask = d["target"], d["target_mask"]
+        ys, xs = np.nonzero(mask)
+        rect = (int(ys.min()), int(xs.min()), int(np.ptp(ys)) + 1, int(np.ptp(xs)) + 1)
+        y, x, h, w = rect
+        n = s.params.get("repeat", 3)
+        tile = lib.seamless_tile(img, rect).image
+        save(f"tiling/{key}_naive.jpg", lib.tile_image(img[y:y + h, x:x + w], n, n))
+        save(f"tiling/{key}_poisson.jpg", lib.tile_image(tile, n, n))
+        save(f"tiling/{key}_input.jpg", draw_outline(img, mask, OUTLINE, 2))
+    return info
+
+
+def fig_limitation(scenes) -> None:
+    s = scenes["rocket_in_space"]
+    d = s.load()
+    src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+    box = (285, 555, 410, 590)
+    save("limitation/naive.jpg", lib.naive_paste(src, dst, mask, off), box)
+    save("limitation/seamless.jpg", lib.seamless_clone(src, dst, mask, off).image, box)
+    save("limitation/mixed.jpg", lib.mixed_clone(src, dst, mask, off).image, box)
+
+
+def fig_correction_plot() -> None:
+    """Render the correction membrane f~ = f - g with a diverging colour map."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+
+    from .plotting import COLORS, setup
+
+    setup()
+    corr = np.load(FIGURES / "insertion" / "correction.npy")
+    cmap = LinearSegmentedColormap.from_list(
+        "div", [COLORS["blue"], COLORS["neutral"], COLORS["red"]])
+    cmap.set_bad(alpha=0)
+    lim = np.nanmax(np.abs(corr))
+    fig, ax = plt.subplots(figsize=(3.0, 2.6))
+    im = ax.imshow(corr, cmap=cmap, norm=TwoSlopeNorm(0, -lim, lim), interpolation="nearest")
+    ax.set_axis_off()
+    bar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    bar.set_label("f̃ = f − g (luminance)")
+    bar.outline.set_visible(False)
+    fig.tight_layout()
+    fig.savefig(FIGURES / "insertion" / "correction.svg")
+    plt.close(fig)
+
+
+def main() -> None:
+    write_presets()
+    scenes = load_scenes()
+    tables = [fig_insertion(scenes)]
+    tables += fig_concealment(scenes)
+    write_json("cloning_quality.json", tables)
+    fig_mixing(scenes)
+    mono = fig_monochrome(scenes)
+    info = fig_selection_editing(scenes)
+    fig_limitation(scenes)
+    fig_correction_plot()
+    write_json("figures_info.json", {**info, "monochrome_chroma_shift": mono})
+    for t in tables:
+        print(f"\n{t['title']}  (|Ω| = {t['unknowns']})")
+        for r in t["rows"]:
+            ps = "" if r["psnr_vs_ours"] is None else f"  PSNR vs ours {r['psnr_vs_ours']:.1f} dB"
+            print(f"  {r['method']:22s} seam {r['seam']:6.2f}  in {r['interior']:5.2f}  "
+                  f"out {r['exterior']:5.2f}  band {r['total']:5.2f}  "
+                  f"lap(in/ring/out) {r['laplacian']['inside']:5.2f}/{r['laplacian']['ring']:5.2f}/"
+                  f"{r['laplacian']['outside']:5.2f}  {r['ms']:6.1f} ms{ps}")
+    print("\nmonochrome chroma shift (ΔE ab, mean over Ω):", mono)
+    print("figures written to", FIGURES)
+
+
+if __name__ == "__main__":
+    main()

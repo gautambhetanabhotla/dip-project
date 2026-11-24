@@ -1,0 +1,1001 @@
+#import "template.typ": *
+
+// ------------------------------------------------------------------ data
+#let bench = json("data/benchmark.json")
+#let quality = json("data/cloning_quality.json")
+#let info = json("data/figures_info.json")
+#let derived = json("data/derived.json")
+#let corr = json("data/correction.json")
+#let machine = bench.machine
+
+// ------------------------------------------------------------------ style
+#set document(title: "Poisson Image Editing: Implementation and Analysis",
+  author: ("Gautam Bhetanabhotla", "Bhuvi"))
+#set page(paper: "a4", margin: (x: 2.1cm, y: 2.2cm), numbering: "1",
+  header: context {
+    if counter(page).get().first() > 1 [
+      #set text(size: 8.5pt, fill: muted)
+      Poisson Image Editing: Implementation and Analysis #h(1fr) Digital Image Processing
+    ]
+  })
+#set text(font: "Google Sans", size: 10.5pt, lang: "en")
+#set par(justify: true, leading: 0.62em, spacing: 0.95em)
+#show raw: set text(font: "JetBrainsMono Nerd Font", size: 8.5pt)
+#show link: it => underline(text(fill: accent, it))
+#set heading(numbering: "1.1")
+#show heading.where(level: 1): it => { v(0.6em); text(size: 15pt, it); v(0.2em) }
+#show heading.where(level: 2): it => { v(0.3em); text(size: 12pt, it) }
+#set math.equation(numbering: "(1)")
+#show figure.caption: set text(size: 9pt)
+#show figure: set block(spacing: 1.4em)
+#set figure(gap: 0.8em)
+
+// ------------------------------------------------------------------ title
+#align(center)[
+  #text(size: 22pt, weight: "semibold")[Poisson Image Editing]
+  #v(-0.4em)
+  #text(size: 13pt, fill: muted)[Implementation and analysis of Pérez, Gangnet & Blake (SIGGRAPH 2003)]
+  #v(0.6em)
+  #text(size: 11.5pt)[Gautam Bhetanabhotla (2023101032) · Bhuvi (2023112015)]
+  #v(-0.3em)
+  #text(size: 10pt, fill: muted)[Course project report — Digital Image Processing]
+]
+#v(0.8em)
+
+#block(inset: (x: 1.2cm))[
+  #set par(justify: true)
+  #text(weight: "semibold")[Abstract.]
+  Poisson image editing reconstructs a region of an image from a prescribed gradient field
+  and the colours on the region's boundary by solving a Poisson equation with Dirichlet
+  boundary conditions. We implement the complete method in Python: the discretisation of
+  the paper (a sparse, symmetric positive-definite system), six solvers including the two
+  used by the authors (Gauss–Seidel with successive over-relaxation and V-cycle multigrid),
+  and every editing tool of the paper — seamless and mixed cloning, monochrome transfer,
+  texture flattening, local illumination and colour changes, background decolourisation
+  and seamless tiling. A Qt photo editor exposes all tools interactively, with live
+  previews made possible by reusing the matrix factorisation while the user drags a
+  selection. We derive the method from first principles, verify the implementation with
+  #(89) automated tests (including the exact properties predicted by the theory), compare
+  it with cut-and-paste, feathering, Laplacian-pyramid blending and OpenCV, and analyse
+  the run time of every stage of the pipeline. A 60,000-pixel region — the paper's timing
+  example, 0.4 s per colour channel on a Pentium 4 — takes
+  #ms(bench.paper.mgcg.solve_per_channel) per channel with our multigrid solver.
+]
+
+#v(0.5em)
+#outline(depth: 1, indent: 1.2em)
+#pagebreak()
+
+= Introduction
+
+A frequent image-editing task is to take an object from one photograph and place it in
+another. Copying the pixels directly almost never works: the two images differ in
+illumination, colour balance and texture, so the pasted region is surrounded by a visible
+seam (@fig:teaser, second panel). Feathering — blending with a blurred mask — hides the seam
+only by smearing both images across a band, and it does not adapt the colours of the inserted
+object to its new surroundings.
+
+Pérez, Gangnet and Blake @perez2003 observed that the human visual system is far more
+sensitive to second-order variations of intensity (edges, texture) than to slowly varying
+offsets @land1971. They therefore reconstruct the edited region from its *gradients* rather
+than its intensities: inside the region the result should have the gradients of the source,
+while on the boundary it must agree with the destination. This is a Poisson equation with
+Dirichlet boundary conditions, and its solution blends the two images without a seam, as the
+last panel of @fig:teaser shows. The same machinery, with other choices of the gradient
+field, gives a whole family of local editing tools.
+
+#figure(
+  panels(
+    panel("figures/insertion/source.jpg", [source $g$ and selection $Omega$]),
+    panel("figures/insertion/naive_full.jpg", [cut and paste]),
+    panel("figures/insertion/poisson_full.jpg", [seamless cloning (ours)]),
+    columns: (1fr, 1.5fr, 1.5fr),
+  ),
+  caption: [Inserting a galaxy from the Hubble deep field into the night sky over a launch
+  pad. The cut-and-paste result shows the black background of the source; seamless cloning
+  keeps the structure of the galaxy and takes the colours at the border of the selection from
+  the destination.],
+) <fig:teaser>
+
+This report documents a complete implementation of the paper, carried out according to our
+project proposal:
+
+- *Mathematical and technical analysis.* @sec:gradient-domain to @sec:solvers explain
+  gradient-domain processing, derive the Poisson formulation and its discretisation, and
+  discuss the boundary conditions and the numerical solution.
+- *Software.* A Python package `lib` (NumPy, SciPy sparse matrices, OpenCV for I/O and edge
+  detection) implements the algorithm, the sparse linear system and six solvers written from
+  scratch; a PySide6 (Qt) photo editor exposes every tool of the paper (@sec:software).
+- *Experimental evaluation.* @sec:evaluation compares Poisson editing with cut-and-paste and
+  other blending methods, compares the editing modes with each other, and analyses the run
+  time of each stage of the pipeline and of each solver.
+
+= Gradient-domain image processing <sec:gradient-domain>
+
+Classical image editing operates on pixel values directly. Gradient-domain methods operate on
+the derivatives of the image instead: they compute or modify a vector field that describes how
+the intensity should *change* from pixel to pixel and then integrate that field to recover an
+image. Three properties make this attractive for editing:
+
++ *Perceptual relevance.* Following Land and McCann's retinex theory @land1971, slowly varying
+  intensity offsets are barely noticed, whereas edges and texture — which live in the gradient
+  and are amplified by the Laplacian — carry most of the perceived content. A reconstruction
+  that preserves gradients but adds a smooth correction looks unchanged.
++ *Locality of differences.* A seam is nothing but a large gradient along a curve. If the
+  gradient field we integrate contains no such jump, the result cannot contain a seam.
++ *Well-posedness.* A function on a bounded domain is uniquely determined by its Laplacian
+  inside the domain and its values on the boundary. Prescribing the gradient field (and hence
+  its divergence) together with boundary values therefore defines a unique image.
+
+A general gradient field is not the gradient of any image (it may have non-zero curl, e.g.
+after mixing two fields or rescaling magnitudes non-linearly). Integration must then be
+understood in a least-squares sense: we look for the image whose gradient is *closest* to the
+prescribed field. This is exactly the variational problem studied next. The same idea underlies
+gradient-domain HDR compression @fattal2002, which works on the whole image with Neumann
+conditions; Poisson editing applies it to an arbitrary region with Dirichlet conditions.
+
+= Mathematical formulation <sec:formulation>
+
+== Guided interpolation
+
+Let $S subset RR^2$ be the image domain and $Omega subset S$ a closed region with boundary
+$partial Omega$ (@fig:notation). The destination image $f^*$ is known on $S$ minus the interior
+of $Omega$; the unknown $f$ is defined on the interior of $Omega$. A *guidance field*
+$bold(v) = (u, v)$, defined on $Omega$, describes the structure we want inside the region; in
+the simplest case it is the gradient of a source image $g$. All equations are scalar: a colour
+image is processed one channel at a time with the same $Omega$.
+
+#figure(
+  {
+    set text(size: 9pt)
+    box(width: 70%, height: 4.2cm, {
+      place(top + left, rect(width: 100%, height: 100%, fill: rgb("#fdeee9"),
+        stroke: 0.8pt + rule, radius: 3pt))
+      place(top + left, dx: 6pt, dy: 4pt)[$S$ — destination $f^*$ known]
+      place(center + horizon, dx: -0.8cm, ellipse(width: 4.6cm, height: 2.7cm,
+        fill: rgb("#f7c7b8"), stroke: 1.6pt + rgb("#e34948")))
+      place(center + horizon, dx: -0.8cm)[$Omega$: unknown $f$]
+      place(center + horizon, dx: 1.9cm, dy: -1.05cm)[$partial Omega$: $f = f^*$]
+      place(right + horizon, dx: -0.4cm)[$bold(v)$ given on $Omega$]
+    })
+  },
+  caption: [Notation (after Fig. 1 of the paper). The unknown function $f$ interpolates the
+  destination $f^*$ from the boundary $partial Omega$ inwards under the guidance of
+  $bold(v)$.],
+) <fig:notation>
+
+The simplest interpolant of $f^*$ over $Omega$ is the *membrane* that minimises the gradient
+energy,
+$ min_f integral.double_Omega |nabla f|^2 dif x quad "subject to" quad
+  f|_(partial Omega) = f^*|_(partial Omega), $ <eq:membrane>
+whose minimiser satisfies the Laplace equation
+$ Delta f = 0 "over" Omega, quad f|_(partial Omega) = f^*|_(partial Omega). $ <eq:laplace>
+The membrane is smooth and featureless — a blurred fill (@fig:membrane, second panel). The
+guidance field adds the missing structure by changing the energy to
+$ min_f integral.double_Omega |nabla f - bold(v)|^2 dif x quad "subject to" quad
+  f|_(partial Omega) = f^*|_(partial Omega). $ <eq:energy>
+
+== Derivation of the Poisson equation <sec:derivation>
+
+Write $E[f] = integral.double_Omega |nabla f - bold(v)|^2 dif x$ and let $f$ be a minimiser
+satisfying the boundary condition. Any admissible competitor is $f + epsilon eta$ where $eta$
+is smooth and *vanishes on* $partial Omega$ (otherwise the boundary condition would be
+violated). The first variation must vanish:
+$ 0 = lr(dif / (dif epsilon) E[f + epsilon eta] |)_(epsilon = 0)
+    = 2 integral.double_Omega (nabla f - bold(v)) dot nabla eta dif x. $
+Using the product rule $div(eta bold(w)) = nabla eta dot bold(w) + eta div bold(w)$ with
+$bold(w) = nabla f - bold(v)$ and the divergence theorem,
+$ integral.double_Omega (nabla f - bold(v)) dot nabla eta dif x
+  = integral_(partial Omega) eta thin (nabla f - bold(v)) dot bold(n) dif s
+  - integral.double_Omega eta thin div(nabla f - bold(v)) dif x . $
+The boundary integral is zero because $eta = 0$ on $partial Omega$. Hence
+$integral.double_Omega eta thin (Delta f - div bold(v)) dif x = 0$ for every admissible
+$eta$, and by the fundamental lemma of the calculus of variations
+$ Delta f = div bold(v) "over" Omega, quad "with" quad
+  f|_(partial Omega) = f^*|_(partial Omega), $ <eq:poisson>
+where $Delta = partial^2 / (partial x^2) + partial^2 / (partial y^2)$ and
+$div bold(v) = partial u / (partial x) + partial v / (partial y)$. This is a Poisson equation
+with Dirichlet boundary conditions — the "fundamental machinery" of the paper. With
+$bold(v) = 0$ it reduces to @eq:laplace.
+
+*Uniqueness.* If $f_1$ and $f_2$ both solve @eq:poisson, their difference $w$ is harmonic in
+$Omega$ and vanishes on $partial Omega$. Then
+$integral.double_Omega |nabla w|^2 = - integral.double_Omega w Delta w = 0$ (integration by
+parts, boundary term zero), so $w$ is constant and, being zero on the boundary, $w equiv 0$.
+The energy @eq:energy is convex, so this unique stationary point is the global minimiser.
+
+== Boundary conditions <sec:bc>
+
+Three kinds of boundary conditions appear in this project.
+
+- *Dirichlet* conditions $f = f^*$ on $partial Omega$ make the result continuous with the
+  destination — this is what removes the seam. They are imposed on an *arbitrary* outline,
+  which is what distinguishes Poisson editing from earlier gradient-domain methods.
+- *Neumann* conditions $partial f \/ partial bold(n) = bold(v) dot bold(n)$ are the natural
+  boundary conditions of @eq:energy where the boundary is free. They arise when $Omega$
+  touches the border of the image: pixels there simply have fewer neighbours (below), and the
+  boundary term in the derivation vanishes because $nabla f - bold(v)$ is orthogonal to the
+  normal. Fattal et al. @fattal2002 use them on the full image rectangle.
+- *Periodic* Dirichlet conditions, $f^*_"north" = f^*_"south"$ and
+  $f^*_"east" = f^*_"west"$, make a rectangle tileable (@sec:tiling).
+
+== The correction function <sec:correction>
+
+When $bold(v) = nabla g$ is a true gradient, write $f = g + tilde(f)$. Since
+$Delta f = Delta g$, the correction satisfies the Laplace equation
+$ Delta tilde(f) = 0 "over" Omega, quad
+  tilde(f)|_(partial Omega) = (f^* - g)|_(partial Omega). $ <eq:correction>
+Seamless cloning therefore *adds to the source a membrane interpolant of the mismatch*
+between destination and source along the boundary. Two consequences follow. First, the
+correction is harmonic and hence very smooth: it shifts colours and brightness gradually but
+cannot create edges, which is why the result looks natural. Second, by the maximum principle
+the correction is bounded by the extreme values of the mismatch on $partial Omega$; a large
+mismatch (for instance a bright object pasted on a dark background) changes the colours of the
+whole object (@sec:limitations). @fig:correction shows the luminance of $tilde(f)$ for the
+galaxy of @fig:teaser: it varies smoothly between #num(corr.min, d: 0) and #num(corr.max, d: 0)
+grey levels.
+
+#figure(
+  panels(
+    panel("figures/insertion/g_roi.jpg", [source $g$ on the region]),
+    panel("figures/insertion/f_roi.jpg", [result $f$]),
+    panel("figures/insertion/correction.svg", [correction $tilde(f) = f - g$]),
+    columns: (1.104fr, 1.104fr, 1.154fr),
+  ),
+  caption: [The correction function of @eq:correction for the galaxy insertion (luminance).
+  It is a smooth membrane that raises the black background of the source to the blue of the
+  sky; the structure of the galaxy is carried unchanged by $g$.],
+) <fig:correction>
+
+= Discretisation <sec:discretisation>
+
+== Discrete domain
+
+On the pixel grid, $S$ and $Omega$ become finite sets of pixels. For a pixel $p$, let $N_p$ be
+the set of its 4-connected neighbours that lie in $S$ ($|N_p| = 4$ in the interior of the
+image, fewer on its border) and let $chevron.l p, q chevron.r$ denote a pair of neighbours. The
+discrete boundary is the set of pixels outside $Omega$ that touch it,
+$ partial Omega = { p in S without Omega : N_p inter Omega != emptyset }. $
+
+== Discrete energy and normal equations
+
+As the paper recommends for arbitrary boundaries, we discretise the *energy* @eq:energy rather
+than the differential equation. With finite differences along the edges of the grid,
+$ min_(f|_Omega) sum_(chevron.l p, q chevron.r inter Omega != emptyset)
+  (f_p - f_q - v_(p q))^2, quad f_p = f^*_p "for all" p in partial Omega, $ <eq:discrete-energy>
+where $v_(p q)$ approximates the projection of $bold(v)$ at the midpoint of the edge
+$[p, q]$ and $v_(q p) = -v_(p q)$. The energy is a convex quadratic in the unknowns
+${f_p, p in Omega}$. Differentiating with respect to $f_p$, each edge
+$chevron.l p, q chevron.r$ contributes $2 (f_p - f_q - v_(p q))$, so setting the derivative to
+zero gives, for every $p in Omega$,
+$ |N_p| f_p - sum_(q in N_p inter Omega) f_q
+  = sum_(q in N_p inter partial Omega) f^*_q + sum_(q in N_p) v_(p q). $ <eq:linear>
+Neighbours in $partial Omega$ have known values and move to the right-hand side; that is how
+the Dirichlet conditions enter. For pixels deep inside $Omega$ the equation is the 5-point
+discrete Poisson equation $4 f_p - sum f_q = sum v_(p q)$. Pixels of $Omega$ on the border of
+the image have $|N_p| < 4$: the missing edges simply do not appear in the energy, which is the
+discrete form of the natural (Neumann) condition.
+
+== The linear system
+
+Collecting @eq:linear for all $n = |Omega|$ pixels gives $A bold(f) = bold(b)$ with
+$ A_(p p) = |N_p|, quad A_(p q) = -1 "if" q in N_p inter Omega, quad A_(p q) = 0
+  "otherwise". $
+$A$ has at most five non-zeros per row. It is *symmetric*, and *positive definite*: for any
+$bold(x) != 0$,
+$ bold(x)^T A bold(x) = sum_(chevron.l p, q chevron.r subset Omega) (x_p - x_q)^2
+  + sum_(p in Omega, q in N_p inter partial Omega) x_p^2 > 0, $
+because a non-zero $bold(x)$ that is constant on a connected component of $Omega$ is
+penalised by the second sum (every component touches $partial Omega$ unless $Omega$ is the whole
+image, which we forbid). $A$ is also weakly diagonally dominant and irreducibly so on each
+component — an M-matrix. These properties justify every solver of @sec:solvers. Importantly,
+*$A$ depends only on the shape of $Omega$*: the three colour channels share it, and so does
+every placement of the same selection.
+
+== Discrete guidance fields <sec:discrete-guidance>
+
+We store a guidance field on the edges of the grid: `vx[y, x]` is the desired value of
+$f(y, x+1) - f(y, x)$ and `vy[y, x]` that of $f(y+1, x) - f(y, x)$. Then
+$v_(p q) = -"vx"[p]$ when $q$ is the right neighbour of $p$, $v_(p q) = "vx"[q]$ when it is the
+left neighbour, and similarly for `vy`; summing over the neighbours gives
+$sum_(q in N_p) v_(p q) = -(div bold(v))(p)$ with the divergence computed by backward
+differences. This identity lets us assemble $bold(b)$ for a whole image with array operations.
+@tab:guidance lists the guidance fields of all tools.
+
+#figure(
+  datatable(
+    columns: (auto, 1fr, auto),
+    align: (left, left, center),
+    header: ([Tool], [Discrete guidance $v_(p q)$], [Paper]),
+    [Membrane], [$0$], [eq. 1–2],
+    [Seamless cloning], [$g_p - g_q$], [eq. 9–11],
+    [Monochrome transfer], [$g_p - g_q$ with $g$ the luminance of the source], [Fig. 5],
+    [Averaged gradients], [$w (g_p - g_q) + (1 - w)(f^*_p - f^*_q)$], [Fig. 6c],
+    [Mixed cloning], [$f^*_p - f^*_q$ if $|f^*_p - f^*_q| > |g_p - g_q|$, else $g_p - g_q$], [eq. 12–13],
+    [Texture flattening], [$f^*_p - f^*_q$ if an edge lies between $p$ and $q$, else 0], [eq. 14–15],
+    [Illumination change], [$alpha^beta |nabla f^*|^(-beta) (f^*_p - f^*_q)$ on $log f^*$], [eq. 16],
+    [Colour change], [$g_p - g_q$ with $g = f^* dot.op (k_R, k_G, k_B)$], [Fig. 11],
+    [Decolourisation], [$g_p - g_q$ with $g$ = colour image, $f^*$ = its luminance], [Fig. 11],
+    [Seamless tiling], [$g_p - g_q$, periodic boundary values], [Fig. 12],
+  ),
+  caption: [Guidance fields of the implemented tools ($g$: source, $f^*$: destination).],
+) <tab:guidance>
+
+*Cropping.* @eq:linear involves only pixels of $Omega$ and their neighbours, so we crop every
+array to the bounding box of $Omega$ grown by one pixel (clipped to the image) before
+assembling. This changes nothing in the system but makes the cost independent of the image
+size.
+
+= Numerical solution <sec:solvers>
+
+The system has one unknown per selected pixel — from a few thousand to millions — and three
+right-hand sides (the colour channels). We implemented six solvers; all solve the three
+channels together.
+
+== Sparse direct solution
+
+A sparse LU factorisation (SuperLU @superlu through SciPy) with a minimum-degree ordering of
+$A + A^T$ and symmetric pivoting — appropriate for an SPD matrix — limits the fill-in to about
+#num(bench.scaling.at(4).solvers.direct.fill_in, d: 0)$times$ the non-zeros of $A$ for
+$10^5$ unknowns. The factorisation is computed once and reused for the three channels.
+Because $A$ only depends on $Omega$, the editor also caches it: dragging the source over the
+destination changes $bold(b)$ but not $A$, so each update costs two triangular solves
+(@sec:interactive).
+
+== Stationary iterations: Jacobi, Gauss–Seidel and SOR
+
+Splitting $A = D - L - U$, Jacobi iterates $bold(x) <- bold(x) + D^(-1)(bold(b) - A bold(x))$
+and Gauss–Seidel uses updated values immediately. Successive over-relaxation (SOR), one of the
+two solvers used in the paper, extrapolates each Gauss–Seidel update by a factor
+$omega in (1, 2)$. On an $m times m$ grid the Jacobi iteration matrix has spectral radius
+$rho_J = cos(pi \/ (m + 1)) approx 1 - pi^2 \/ (2 m^2)$, so Jacobi and Gauss–Seidel need
+$O(m^2) = O(n)$ iterations, whereas SOR with Young's optimal factor
+$omega^* = 2 \/ (1 + sqrt(1 - rho_J^2))$ needs only $O(m)$. We estimate $rho_J$ from the
+bounding box of $Omega$.
+
+Gauss–Seidel is inherently sequential, which is slow in Python. With the 5-point stencil,
+pixels with $x + y$ even only couple to pixels with $x + y$ odd, so in *red-black ordering*
+all pixels of one colour can be updated simultaneously; one SOR sweep becomes two vectorised
+half-sweeps $x_i <- x_i + omega (b_i - (A bold(x))_i) \/ A_(i i)$.
+
+== Conjugate gradients
+
+Because $A$ is SPD, conjugate gradients (CG) minimises the $A$-norm of the error over growing
+Krylov subspaces. Its convergence depends on $sqrt(kappa(A))$ and $kappa(A) = O(m^2)$ for the
+Laplacian, so CG needs $O(m)$ iterations — like optimal SOR, but without a parameter to tune.
+
+== Multigrid <sec:multigrid>
+
+The paper's second solver is V-cycle multigrid, which achieves a convergence rate independent
+of the grid size. Stationary iterations remove high-frequency error components quickly but
+low-frequency ones slowly; multigrid represents the smooth remaining error on a coarser grid,
+where it is relatively higher-frequency, and recurses. Our geometric multigrid handles
+arbitrary masks:
+
+- *Coarse grid*: the unknowns with both coordinates even; *prolongation* $P$: bilinear
+  interpolation from the coarse unknowns (weights of coarse nodes outside $Omega$ are dropped,
+  i.e. the correction vanishes outside $Omega$ like the error); *restriction* $P^T$.
+- *Coarse operators*: Galerkin products $A_(k+1) = P^T A_k P$. Because $P$ contains an identity
+  block it has full column rank, so every $A_k$ stays SPD (9-point stencils).
+- *Smoother*: Gauss–Seidel in four-colour ordering by $(x mod 2, y mod 2)$, valid for 9-point
+  stencils; two sweeps before and after the coarse-grid correction, the post-smoother running
+  the colours in reverse so that the V-cycle is symmetric.
+- *Coarsest level* (at most 400 unknowns): sparse LU.
+
+The symmetric V-cycle is also an excellent preconditioner for CG (*MG-CG*), which we include.
+A test verifies that the preconditioner is symmetric and that one V-cycle reduces the residual
+by a factor of about ten (@tab:solvers).
+
+== Fast Poisson solver for rectangles
+
+For a rectangular $Omega$ away from the image border (seamless tiling, or rectangular
+selections), $A = T_h times.o I + I times.o T_w$ with
+$T = "tridiag"(-1, 2, -1)$. Its eigenvectors are the type-I discrete sine transform (DST)
+basis, with eigenvalues $2 - 2 cos(pi k \/ (m + 1))$. Transforming $bold(b)$, dividing by the
+eigenvalues and transforming back solves the system exactly in $O(n log n)$. The *auto* solver
+of the editor uses it whenever $Omega$ is such a rectangle.
+
+#figure(
+  {
+    let e = derived.exponents
+    let conv = bench.convergence
+    datatable(
+      columns: (1.5fr, 1.5fr, 1fr, 1fr, 0.6fr),
+      align: (left, center, center, center, center),
+      header: ([Solver], [Theory (cost)], [Measured exponent], [Iterations#super[†]], [Paper]),
+      [Jacobi], [$O(n^2)$], [#num(e.jacobi, d: 2)], [> #conv.jacobi.iterations], [],
+      [Red-black SOR], [$O(n^(1.5))$], [#num(e.sor, d: 2)], [#conv.sor.iterations], [✓],
+      [Conjugate gradients], [$O(n^(1.5))$], [#num(e.cg, d: 2)], [#conv.cg.iterations], [],
+      [Sparse LU], [$O(n^(1.5))$#super[‡]], [#num(e.direct, d: 2)], [direct], [],
+      [Multigrid V(2,2)], [$O(n)$], [#num(e.multigrid, d: 2)], [#conv.multigrid.iterations], [✓],
+      [MG-preconditioned CG], [$O(n)$], [#num(e.mgcg, d: 2)], [#conv.mgcg.iterations], [],
+      [DST (rectangles)], [$O(n log n)$], [#num(e.dst, d: 2)], [direct], [],
+    )
+  },
+  caption: [Solvers. The measured exponent is the slope of $log("time")$ against $log n$ over
+  the three largest sizes of @fig:scaling. #super[†]Iterations to a relative residual of
+  $10^(-10)$ on a disk of $10^5$ pixels. #super[‡]With a nested-dissection ordering. "Paper"
+  marks the two solvers used by the authors.],
+) <tab:solvers>
+
+= The editing tools <sec:tools>
+
+This section describes each tool of the paper together with our results. All inputs are freely
+licensed images bundled with scikit-image (see _Data and reproducibility_); the grey brick wall and handwriting were
+tinted to obtain the colour images of the paper's Fig. 6. The selections are loose — a lasso,
+an ellipse or a rectangle — as the method intends.
+
+== Seamless cloning and concealment
+
+With $bold(v) = nabla g$ (@eq:poisson becomes $Delta f = Delta g$) the tool inserts the
+selected part of a source image. @fig:teaser shows an insertion; @fig:concealment shows the
+same tool used *within* one image to hide objects, as in the paper's Fig. 2. A strip of sky is
+taken from higher up, where it is darker: cut-and-paste leaves a dark rectangle, while seamless
+cloning absorbs the difference through the correction function and removes the launch tower.
+
+#figure(
+  panels(
+    panel("figures/concealment/input.jpg", [source strip (cyan) and its destination (red)]),
+    panel("figures/concealment/naive.jpg", [cut and paste]),
+    panel("figures/concealment/poisson.jpg", [seamless cloning]),
+    columns: 3,
+  ),
+  caption: [Concealment. The darker sky patch fits seamlessly once its gradients rather than
+  its colours are imported.],
+) <fig:concealment>
+
+@fig:membrane hides an emblem with fabric copied from the sleeve and contrasts guided
+interpolation with the membrane of @eq:laplace: without guidance the region is filled with a
+smooth, textureless blob — "an unsatisfactory, blurred interpolant" in the words of the paper.
+
+#figure(
+  panels(
+    panel("figures/membrane/input.jpg", [region (red), fabric (cyan)]),
+    panel("figures/membrane/membrane.jpg", [membrane, $bold(v) = 0$]),
+    panel("figures/membrane/naive.jpg", [cut and paste]),
+    panel("figures/membrane/poisson.jpg", [seamless, $bold(v) = nabla g$]),
+    columns: 4,
+  ),
+  caption: [Membrane interpolation (@eq:laplace) versus guided interpolation (@eq:poisson).],
+) <fig:membrane>
+
+== Mixed seamless cloning
+
+Seamless cloning replaces everything inside $Omega$, so structure of the destination that
+crosses the selection is lost. The mixed guidance keeps, edge by edge, whichever of the
+destination and source differences is stronger — a non-conservative field, which the
+least-squares formulation handles without change. @fig:wall reproduces the paper's Fig. 6:
+handwriting selected with a loose rectangle is written on a brick wall. Seamless cloning brings
+the blank paper with it, averaging the gradients washes both textures out, and only mixed
+cloning keeps the ink *and* the bricks. @fig:tower reproduces Fig. 8: an object placed next to
+another bleeds into it with seamless cloning, while mixed gradients preserve the tower.
+
+#figure(
+  panels(
+    panel("figures/wall/naive.jpg", [cut and paste]),
+    panel("figures/wall/seamless.jpg", [seamless cloning]),
+    panel("figures/wall/averaged.jpg", [averaged gradients, $w = 0.5$]),
+    panel("figures/wall/mixed.jpg", [mixed cloning]),
+    columns: 4,
+  ),
+  caption: [Inserting an object with holes (the paper's Fig. 6). The source was selected with
+  a loose rectangle around the handwriting.],
+) <fig:wall>
+
+#figure(
+  panels(
+    panel("figures/tower/naive.jpg", [cut and paste]),
+    panel("figures/tower/seamless.jpg", [seamless cloning]),
+    panel("figures/tower/mixed.jpg", [mixed cloning]),
+    columns: 3,
+  ),
+  caption: [Inserting an object close to another (the paper's Fig. 8). Seamless cloning
+  erases the top of the launch tower inside $Omega$; mixed gradients keep it because its
+  edges are stronger than the dark background of the galaxy.],
+) <fig:tower>
+
+== Monochrome transfer
+
+Seamless cloning retains the full content of the source up to the smooth correction,
+including its colour variations. To transfer only the intensity pattern, the source is turned
+monochrome beforehand (the paper's Fig. 5). In @fig:monochrome the mission patch is copied onto
+the shoulder: colour transfer reproduces the blue emblem, monochrome transfer produces a
+tone-on-tone version in the suit's own orange. Measured in CIELAB, the mean chromatic change
+inside $Omega$ drops from
+#num(info.monochrome_chroma_shift.emblem_shoulder.colour) to
+#num(info.monochrome_chroma_shift.emblem_shoulder.monochrome) $Delta E_(a b)$.
+
+#figure(
+  panels(
+    panel("figures/monochrome/naive.jpg", [cut and paste]),
+    panel("figures/monochrome/colour.jpg", [colour transfer]),
+    panel("figures/monochrome/mono.jpg", [monochrome transfer]),
+    columns: 3,
+  ),
+  caption: [Monochrome transfer (the paper's Fig. 5).],
+) <fig:monochrome>
+
+== Texture flattening
+
+Passing $nabla f^*$ through a sparse sieve that keeps only gradients at edges (eq. 14–15)
+washes out fine texture while the main structure survives. We use a Canny detector on the
+luminance; an edge "lies between" $p$ and $q$ if either pixel is an edge pixel. @fig:flatten
+shows the paper's Fig. 9 effect on a face: skin texture disappears, eyes, mouth and hair
+remain. Raising the Canny thresholds makes the sieve sparser and the effect stronger, exactly
+as the paper predicts. The edge map keeps
+#num(info.flatten_edge_fraction * 100)% of the pixels of $Omega$ with the default thresholds
+(30, 90).
+
+#figure(
+  panels(
+    panel("figures/flatten/input.jpg", [original and $Omega$]),
+    panel("figures/flatten/edges.png", [edge sieve $M$]),
+    panel("figures/flatten/poisson.jpg", [ours, thresholds 30/90]),
+    panel("figures/flatten/strong.jpg", [ours, thresholds 60/150]),
+    panel("figures/flatten/opencv.jpg", [OpenCV textureFlattening]),
+    columns: 5,
+  ),
+  caption: [Texture flattening (the paper's Fig. 9).],
+) <fig:flatten>
+
+== Local illumination changes
+
+Following a simplified version of Fattal et al. @fattal2002, the guidance in the log domain is
+$bold(v) = alpha^beta |nabla f^*|^(-beta) nabla f^*$ with $alpha$ equal to 0.2 times the
+average gradient norm over $Omega$ and $beta = 0.2$. Gradients weaker than $alpha$ are
+amplified and stronger ones attenuated; the result is exponentiated back. On a staggered grid
+the norm on a horizontal edge combines the edge's own difference with the average of the four
+surrounding vertical differences. @fig:illumination shows the effect described for the
+paper's Fig. 10: specular reflections are subdued while the boundary stays untouched. OpenCV's
+version applies the formula to the raw intensities with a fixed $alpha$.
+
+#figure(
+  panels(
+    panel("figures/illumination/helmet_glare_input.jpg", [helmet]),
+    panel("figures/illumination/helmet_glare_poisson.jpg", [ours]),
+    panel("figures/illumination/helmet_glare_opencv.jpg", [OpenCV]),
+    panel("figures/illumination/spoon_glare_input.jpg", [spoon]),
+    panel("figures/illumination/spoon_glare_poisson.jpg", [ours]),
+    panel("figures/illumination/spoon_glare_opencv.jpg", [OpenCV]),
+    columns: 6,
+  ),
+  caption: [Local illumination change (eq. 16) reducing specular highlights.],
+) <fig:illumination>
+
+== Local colour changes and decolourisation
+
+Two differently coloured versions of an image are mixed seamlessly: one supplies $f^*$ outside
+$Omega$, the other the guidance $g$ inside. Multiplying the RGB channels by the paper's
+factors (1.5, 0.5, 0.5) repaints the rocket of @fig:color; a loose selection suffices.
+Setting $f^*$ to the luminance and $g$ to the colour image instead keeps a loosely selected
+object in colour and turns the rest grey (@fig:decolor). As the paper remarks, this is not a
+segmentation: the region between the object and the selection boundary keeps a trace of
+colour, but far less than a hard mask would show at the same selection.
+
+#figure(
+  panels(
+    panel("figures/color/input.jpg", [selection]),
+    panel("figures/color/red.jpg", [$k = (1.5, 0.5, 0.5)$]),
+    panel("figures/color/blue.jpg", [$k = (0.5, 0.9, 1.7)$]),
+    panel("figures/color/opencv.jpg", [OpenCV colorChange]),
+    columns: 4,
+  ),
+  caption: [Local colour change (the paper's Fig. 11, right).],
+) <fig:color>
+
+#figure(
+  panels(
+    panel("figures/decolorize/cat_eyes_input.jpg", [selection]),
+    panel("figures/decolorize/cat_eyes.jpg", [Poisson decolourisation]),
+    panel("figures/decolorize/coffee_cup_naive.jpg", [hard mask (loose selection)]),
+    panel("figures/decolorize/coffee_cup.jpg", [Poisson decolourisation]),
+    columns: 4,
+  ),
+  caption: [Background decolourisation (the paper's Fig. 11, centre).],
+) <fig:decolor>
+
+== Seamless tiling <sec:tiling>
+
+To make a rectangle tileable, the boundary values are made periodic,
+$f^*_"north" = f^*_"south" = (g_"north" + g_"south") \/ 2$ and likewise east/west, and
+$Delta f = Delta g$ is solved inside. Since the first and last rows (and columns) of the
+solution coincide, the periodic tile is the solution without its last row and column. Ω is an
+interior rectangle, so the DST solver applies. @fig:tiling repeats a swatch of fur and of wood
+three times in each direction.
+
+#figure(
+  panels(
+    panel("figures/tiling/tile_fur_naive.jpg", [fur, repeated as is]),
+    panel("figures/tiling/tile_fur_poisson.jpg", [fur, Poisson tile]),
+    panel("figures/tiling/tile_wood_naive.jpg", [wood, repeated as is]),
+    panel("figures/tiling/tile_wood_poisson.jpg", [wood, Poisson tile]),
+    columns: (1.571fr, 1.571fr, 1.04fr, 1.04fr),
+  ),
+  caption: [Seamless tiling (the paper's Fig. 12): 3 × 3 repetitions.],
+) <fig:tiling>
+
+= Software implementation <sec:software>
+
+== Architecture
+
+The project consists of a library, a GUI, experiment scripts and tests:
+
+#figure(
+  datatable(
+    columns: (auto, 1fr),
+    align: (left, left),
+    header: ([Module], [Responsibility]),
+    [`lib/domain.py`], [discrete domain: $Omega$, $partial Omega$, numbering of the unknowns, cache key],
+    [`lib/guidance.py`], [edge-sampled guidance fields of @tab:guidance, divergence],
+    [`lib/system.py`], [assembly of $A$ and $bold(b)$ (@eq:linear), fully vectorised],
+    [`lib/solvers.py`], [sparse LU, Jacobi, red-black SOR, CG, multigrid, MG-CG, DST; factorisation cache],
+    [`lib/editing.py`], [the tools of @sec:tools, source alignment, per-stage timing],
+    [`lib/baselines.py`], [cut-and-paste, feathering, Laplacian pyramid, OpenCV wrappers],
+    [`lib/metrics.py`], [energy of @eq:discrete-energy, band and Laplacian residuals],
+    [`gui/`], [PySide6 editor: canvases, selection tools, worker thread, dialogs],
+    [`experiments/`], [scenes, figures, benchmarks and charts of this report],
+    [`tests/`], [89 pytest tests],
+  ),
+  caption: [Code organisation.],
+)
+
+Every operation runs the same pipeline, and a `StageTimer` records the wall time of each stage
+(@fig:pipeline). The functions return an `EditResult` with the image, the solution on the
+region of interest, the timings and the solver diagnostics:
+
+```python
+from lib import load_image, load_mask, seamless_clone
+
+src, dst = load_image("source.jpg"), load_image("destination.jpg")
+mask = load_mask("selection.png")                  # Ω in source coordinates
+res = seamless_clone(src, dst, mask, offset=(40, -25), solver="multigrid")
+print(res.n_unknowns, res.timings, res.solve_info.iterations)
+```
+
+#figure(
+  {
+    set text(size: 8.5pt)
+    let stage(t, d) = box(width: 2.35cm, height: 1.35cm, stroke: 0.8pt + rule, radius: 3pt,
+      inset: 5pt, align(center + horizon)[*#t* \ #text(fill: muted, d)])
+    let arrow = box(height: 1.35cm, align(horizon, text(size: 12pt, fill: muted)[→]))
+    stack(dir: ltr, spacing: 3pt,
+      stage("Prepare", [align source, crop ROI]), arrow,
+      stage("Domain", [$Omega$, $partial Omega$, indices]), arrow,
+      stage("Guidance", [field $bold(v)$]), arrow,
+      stage("Assemble", [$A$, $bold(b)$ of (12)]), arrow,
+      stage("Solve", [$A bold(f) = bold(b)$, 3 channels]), arrow,
+      stage("Compose", [write back, clip]))
+  },
+  caption: [The six timed stages of the pipeline.],
+) <fig:pipeline>
+
+== The photo editor
+
+The editor (`python -m gui`, @fig:gui) shows the source and the destination side by side.
+Selections are drawn with a lasso, rectangle, ellipse, brush or eraser (Shift adds, Alt
+subtracts). For cloning, the selection appears as a dashed patch on the destination that is
+dragged into place and can be rescaled. Every tool of the paper is available with its
+parameters, as is every solver. A worker thread computes results in the background with
+"latest request wins" semantics, so the interface stays responsive while the patch is dragged;
+since moving the patch does not change $A$, the cached factorisation turns each update into a
+pair of triangular solves. The panel reports the time spent in each stage. *Compare* shows the
+current edit computed by the baselines and by the other modes side by side, the tiling tool
+opens a preview of the repeated tile, and the *Examples* menu loads every scene of this report.
+
+#figure(
+  image("figures/gui/clone.png", width: 100%),
+  caption: [The editor during seamless cloning: the selected galaxy (left) is dragged as a
+  dashed patch over the destination (right), which shows the live Poisson result; the panel
+  lists the time of each pipeline stage.],
+) <fig:gui>
+
+#figure(
+  image("figures/gui/compare.png", width: 92%),
+  caption: [The comparison dialog for the edit of @fig:gui: four baselines and four Poisson
+  modes with their run times.],
+) <fig:gui-compare>
+
+== Verification
+
+The implementation is checked by 89 automated tests. Beyond routine checks, they verify
+properties that the theory predicts *exactly*:
+
+- the assembled matrix and right-hand side equal a literal, loop-based transcription of
+  @eq:linear on random masks, including masks that touch the image border;
+- $A$ is symmetric positive definite; the Galerkin coarse operators of the multigrid
+  hierarchy are SPD; the V-cycle preconditioner is symmetric;
+- every iterative solver converges to the direct solution on blobs, random fragmented masks
+  and masks touching the border, and the DST solver is exact on rectangles;
+- cloning a source that differs from the destination by an *affine* function returns the
+  destination exactly (the correction @eq:correction is harmonic, and affine functions are
+  harmonic), for every solver;
+- with $beta = 0$ the illumination change, with factors 1 the colour change, and with an
+  all-edges sieve the texture flattening are the identity; with an empty sieve, texture
+  flattening equals the membrane, whose discrete Laplacian vanishes;
+- the solution minimises @eq:discrete-energy (random perturbations increase it), pixels
+  outside $Omega$ are never modified, tiles are periodic, and the GUI loads and computes every
+  example.
+
+= Experimental evaluation <sec:evaluation>
+
+All timings were measured on an #machine.cpu with Python #machine.python, NumPy #machine.numpy,
+SciPy #machine.scipy and OpenCV #machine.opencv, as the median of five runs (one run for the
+largest problems) and with a relative-residual tolerance of $10^(-6)$ for iterative solvers.
+
+== Comparison with cut-and-paste and other blending methods
+
+@fig:baselines compares seamless cloning with cut-and-paste, feathering (a Gaussian-blurred
+mask, $sigma = 6$ px), Laplacian-pyramid blending @burt1983 (five levels) and OpenCV's
+`seamlessClone`. To quantify seams we compare each result with the structure an ideal
+composite should have — the source gradients on edges touching $Omega$ and the destination
+gradients elsewhere — in a band of 12 pixels around $Omega$, separately for edges crossing the
+seam, edges inside $Omega$ and edges outside it (RMS, grey levels per pixel). @tab:quality
+reports the results for three scenes.
+
+#figure(
+  panels(
+    panel("figures/insertion/naive.jpg", [cut and paste]),
+    panel("figures/insertion/feathered.jpg", [feathering]),
+    panel("figures/insertion/pyramid.jpg", [Laplacian pyramid]),
+    panel("figures/insertion/opencv.jpg", [OpenCV]),
+    panel("figures/insertion/poisson.jpg", [Poisson (ours)]),
+    columns: 5,
+  ),
+  caption: [Baselines on the insertion of @fig:teaser (crops). Feathering and the pyramid
+  leave a dark halo of the source background around the galaxy.],
+) <fig:baselines>
+
+#figure(
+  {
+    let rows = ()
+    for scene in quality {
+      rows.push(table.cell(colspan: 7, align: left, inset: (top: 6pt),
+        text(weight: "semibold")[#scene.title (|Ω| = #sep(scene.unknowns))]))
+      for r in scene.rows {
+        let ours = r.method == "Poisson (ours)"
+        let w = if ours { "semibold" } else { "regular" }
+        rows += (
+          text(weight: w, r.method),
+          num(r.seam), num(r.interior, d: 2), num(r.exterior, d: 2),
+          num(r.laplacian.inside, d: 2),
+          if r.psnr_vs_ours == none { [—] } else { num(r.psnr_vs_ours) },
+          num(r.ms),
+        )
+      }
+    }
+    datatable(
+      columns: (auto, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr),
+      align: (left, right, right, right, right, right, right),
+      header: ([Method], [Seam], [Inside Ω], [Outside Ω], [Δ inside Ω], [PSNR vs ours (dB)], [Time (ms)]),
+      ..rows,
+    )
+  },
+  caption: [Deviation from the ideal composite structure (RMS of gradient residuals on seam,
+  inside and outside edges; Δ: RMS of the Laplacian residual inside Ω). Lower is better.],
+) <tab:quality>
+
+The numbers make the trade-offs explicit. *Cut-and-paste* is exact inside and outside but
+concentrates the whole mismatch on the seam (21–56 grey levels per edge). *Feathering* and the
+*Laplacian pyramid* lower the seam error by spreading the mismatch across both sides of the
+boundary: they modify the destination *outside* the selection (the "long-range mixing" that the
+paper criticises), which shows up as halos in @fig:baselines. *Poisson editing* leaves every
+pixel outside $Omega$ untouched (outside error 0), has the lowest seam error of all methods that
+do so, and places the remaining error in the low-frequency correction inside $Omega$, where it
+is least visible. In floating point its Laplacian residual inside $Omega$ is
+$10^(-13)$ — @eq:linear holds exactly; the values in the table come entirely from rounding to 8
+bits and from clipping, which affects about 11% of the pixels of $Omega$ in the first and third
+scenes (@sec:limitations). OpenCV solves a slightly different problem — the whole bounding
+rectangle with the destination gradients outside the mask — so it alters a few pixels outside
+$Omega$; its results agree with ours to 38–46 dB PSNR.
+
+== Comparison between the Poisson editing modes
+
+The cloning modes differ only in the guidance field, and the figures of @sec:tools show where
+each one is appropriate:
+
+- *Seamless cloning* (@fig:teaser, @fig:concealment) is right for opaque objects and for
+  concealment; it discards the destination inside $Omega$, so destination structure crossing the
+  selection is lost (@fig:tower, centre) and the source's background comes along (@fig:wall).
+- *Mixed cloning* keeps the stronger structure of either image, which handles holes,
+  transparency and nearby objects (@fig:wall, @fig:tower). Because the choice is made per edge
+  and per channel, the result can mix textures where both are weak (paper texture shows through
+  between the bricks in @fig:wall).
+- *Averaged gradients* never pick a winner and wash out both textures (@fig:wall, third panel),
+  confirming the paper's argument for the non-linear mixing.
+- *Monochrome transfer* imports structure but no colour (@fig:monochrome).
+
+The cost of all modes is identical: they share $A$ and differ only in the right-hand side
+(@fig:stages).
+
+== Runtime analysis of each stage <sec:stages>
+
+@fig:stages breaks the run time of each tool into the six stages of @fig:pipeline, using the
+sparse direct solver on the scenes of @sec:tools (@tab:stages lists the absolute values). The
+solve dominates every operation (75–94% of the time). Assembly is the second largest stage;
+building the guidance field matters only for the illumination change (log transform and
+gradient norms) and, slightly, for texture flattening (Canny). Preparation, numbering of the
+domain and composition are negligible because all arrays are cropped to the region of interest.
+
+#figure(
+  image("figures/plots/stages.svg", width: 100%),
+  caption: [Share of each pipeline stage per tool (sparse LU, factorisation included); the
+  total time and the number of unknowns are printed on the right.],
+) <fig:stages>
+
+#figure(
+  {
+    let rows = ()
+    for r in bench.stages {
+      let s = r.stages
+      rows += (r.title, sep(r.unknowns), num(s.prepare * 1000, d: 2), num(s.domain * 1000, d: 2),
+        num(s.guidance * 1000, d: 2), num(s.assemble * 1000, d: 2), num(s.solve * 1000, d: 1),
+        num(s.compose * 1000, d: 2), num(r.total * 1000, d: 1))
+    }
+    datatable(
+      columns: (1fr, auto, auto, auto, auto, auto, auto, auto, auto),
+      align: (left,) + (right,) * 8,
+      header: ([Scene], [|Ω|], [Prep.], [Domain], [Guid.], [Assem.], [Solve], [Comp.], [Total]),
+      ..rows,
+    )
+  },
+  caption: [Stage timings in milliseconds for the scenes of @fig:stages.],
+) <tab:stages>
+
+How the stages scale with the size of the selection is shown in @fig:stages-size for seamless
+cloning of disks of $10^3$ to $3 times 10^5$ pixels: everything except the solve is linear in
+$|Omega|$, while the factorisation grows faster, so the solve takes an increasing share.
+
+#figure(
+  image("figures/plots/stages_vs_size.svg", width: 100%),
+  caption: [Stage shares for seamless cloning as |Ω| grows (sparse LU).],
+) <fig:stages-size>
+
+== Solvers
+
+@fig:scaling shows the total time of seamless cloning for disk-shaped selections of growing
+size with each solver, and @tab:solvers the empirical complexity exponents, which match the
+theory: multigrid and MG-CG scale linearly (exponent #num(derived.exponents.multigrid, d: 2)),
+CG and SOR like $n^(1.5)$, Jacobi worse still. Sparse LU is the fastest up to about
+$10^4$ unknowns; beyond that multigrid wins (#ms(bench.scaling.at(5).solvers.mgcg.total, d: 0)
+for MG-CG against #ms(bench.scaling.at(5).solvers.direct.total, d: 0) for LU at
+$3 times 10^5$ unknowns). For square regions the DST solver is faster still.
+
+#figure(
+  image("figures/plots/scaling.svg", width: 100%),
+  caption: [Run time of seamless cloning (all stages) against the number of unknowns.
+  Slow solvers were stopped at the sizes where they become impractical.],
+) <fig:scaling>
+
+The convergence histories on a disk of $10^5$ pixels (@fig:convergence) explain the
+difference: one multigrid V-cycle reduces the residual by about an order of magnitude
+regardless of the grid size, whereas CG and SOR spend hundreds of iterations before the
+asymptotic rate sets in, and Jacobi barely progresses.
+
+#figure(
+  panels(
+    image("figures/plots/convergence_iter.svg", width: 100%),
+    image("figures/plots/convergence_time.svg", width: 100%),
+    columns: 2,
+  ),
+  caption: [Relative residual against iteration (left) and wall time (right) for
+  |Ω| = #sep(bench.convergence.n) unknowns. The dotted line marks the default tolerance.],
+) <fig:convergence>
+
+== Interactive editing <sec:interactive>
+
+While the user drags the source patch, only $bold(b)$ changes. @fig:interactive compares a
+first solve with the following ones when the LU factorisation (or the multigrid hierarchy) is
+cached. With the cached factorisation an update stays within the 33 ms budget of 30 frames per
+second up to about $10^5$ unknowns, which is what makes the live preview of the editor smooth.
+
+#figure(
+  image("figures/plots/interactive.svg", width: 55%),
+  caption: [Time per update while dragging a selection of |Ω| pixels.],
+) <fig:interactive>
+
+== Comparison with other implementations
+
+*The paper.* Pérez et al. report 0.4 s per system (per colour channel) for a disk of 60,000
+pixels on a Pentium 4 with Gauss–Seidel/SOR or multigrid. For the same problem our solve takes
+#ms(bench.paper.sor.solve_per_channel, d: 0) per channel with red-black SOR,
+#ms(bench.paper.multigrid.solve_per_channel, d: 0) with multigrid and
+#ms(bench.paper.mgcg.solve_per_channel, d: 0) with MG-CG; the complete pipeline for all three
+channels takes #ms(bench.paper.mgcg.total, d: 0).
+
+*OpenCV.* `cv2.seamlessClone` (C++) solves the Poisson equation on the bounding rectangle of the
+mask with a sine transform. @fig:implementations shows a cost of about 20 ms even for tiny
+selections, after which it grows as $O(n log n)$; our Python implementation is faster below
+about $10^4$ unknowns and within a factor of #num(bench.implementations.rows.at(5).ours_multigrid / bench.implementations.rows.at(5).opencv, d: 0)
+(multigrid) at $3 times 10^5$.
+
+#{
+  let impl = bench.implementations
+  if impl.cheind_available [
+    *cheind/poisson-image-editing.* This C++ library @cheind assembles the same system and
+    solves it with Eigen's sparse LU in single precision; its timings are included in
+    @fig:implementations.
+  ] else [
+    *cheind/poisson-image-editing.* Our proposal also planned a comparison with this C++
+    library @cheind, which solves the system with Eigen's sparse LU in single precision. The
+    repository contains a timing harness that uses it as a black box
+    (`experiments/cheind/`); running `experiments/cheind/build.sh` and then the benchmark with
+    `CHEIND_BENCH` set adds it to @fig:implementations. These timings are not part of this
+    version of the report.
+  ]
+}
+
+#figure(
+  image("figures/plots/implementations.svg", width: 100%),
+  caption: [Seamless cloning: our implementation against OpenCV's C++ implementation.],
+) <fig:implementations>
+
+= Limitations <sec:limitations>
+
+*Colour shifts from large boundary mismatches.* The correction of @eq:correction spreads the
+boundary mismatch over the whole region. When source and destination differ strongly along
+$partial Omega$ the inserted object changes colour: a white rocket pasted with its blue sky
+into deep space turns dim and golden (@fig:limitation). Mixed gradients help only partly and
+let destination structure show through. Selecting tightly around the object, or blending the
+correction, mitigates the effect.
+
+*Clipping.* Adding the correction can push values outside [0, 255]. About 11% of the pixels of
+$Omega$ saturate when the bright galaxy is inserted into the sky; clipping breaks
+$Delta f = Delta g$ there (@tab:quality).
+
+*Relative colour changes.* The colour-change tool imports *scaled gradients*, i.e. colour
+*differences* with respect to the boundary. It works when the object differs strongly from its
+surroundings in the modified channels (the paper's bright flower on dark leaves, our white
+rocket on the night sky). If the boundary of $Omega$ lies on the object itself, as when the
+whole space suit is selected, the boundary condition restores the original colour and almost
+nothing changes (@fig:limitation, right).
+
+*Edge-based tools.* Texture flattening is only as good as the edge detector; Canny thresholds
+must be adapted to the image, and the per-channel choice of mixed cloning can produce slight
+hue changes (an option chooses by colour magnitude instead).
+
+#figure(
+  panels(
+    panel("figures/limitation/naive.jpg", [cut and paste]),
+    panel("figures/limitation/seamless.jpg", [seamless]),
+    panel("figures/limitation/mixed.jpg", [mixed]),
+    panel("figures/color/suit_input.jpg", [suit selection]),
+    panel("figures/color/suit_poisson.jpg", [Poisson recolouring]),
+    panel("figures/color/suit_direct.jpg", [direct multiplication]),
+    columns: (0.667fr,) * 3 + (1fr,) * 3,
+  ),
+  caption: [Limitations. Left: a large colour mismatch along $partial Omega$ changes the colour
+  of the whole inserted object. Right: recolouring fails when $partial Omega$ lies on the object
+  itself.],
+) <fig:limitation>
+
+= Conclusion
+
+We implemented Poisson image editing as described by Pérez, Gangnet and Blake: the guided
+interpolation framework, its discretisation into a sparse SPD system, the solvers used in the
+paper and four others, and all editing tools of the paper, available both as a Python library
+and as an interactive Qt editor. The derivations of @sec:formulation and @sec:discretisation
+are confirmed by tests that check the exact consequences of the theory, and the experiments
+show what the paper argues: Poisson editing removes seams without touching the destination
+outside the selection, mixed gradients handle holes and nearby structure, and the same
+machinery performs texture, illumination, colour and tiling edits. With multigrid the cost is
+linear in the size of the region, and caching the factorisation makes interactive cloning
+possible even in Python. The main limitations — colour shifts under large boundary mismatches
+and the relative nature of gradient-domain colour edits — are inherent to the formulation.
+
+#heading(numbering: none)[Data and reproducibility] <sec:data>
+
+All images come from the scikit-image data set and are public domain or CC0: the astronaut
+and Hubble deep field (NASA), the rocket (SpaceX), the coffee cup and cat (CC0, R. Michetti and
+S. van der Walt), and the brick, grass and gravel textures (CC0). Every figure, table and
+chart is regenerated by
+
+```sh
+python -m experiments.scenes        # presets, masks and derived images
+python -m experiments.figures       # figures and quality metrics
+python -m experiments.benchmark     # timings (a few minutes)
+python -m experiments.plots         # charts
+QT_QPA_PLATFORM=offscreen python -m experiments.screenshots
+typst compile report/main.typ
+```
+
+#bibliography("refs.bib", title: "References", style: "ieee")

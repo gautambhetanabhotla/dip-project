@@ -1,0 +1,27 @@
+[project]
+name = "poisson-image-editing"
+version = "1.0.0"
+description = "Implementation of Pérez, Gangnet & Blake, 'Poisson Image Editing' (SIGGRAPH 2003) with a Qt photo editor"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+    { name = "Gautam Bhetanabhotla" },
+    { name = "Bhuvi" },
+]
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.12",
+    "opencv-python-headless>=4.8",
+    "PySide6>=6.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "matplotlib>=3.8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
