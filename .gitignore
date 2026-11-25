@@ -9,3 +9,4 @@ report/figures/**/*.png
 report/figures/**/*.npy
 report/figures/**/*.svg
 .stamps/
+.vscode/settings.json

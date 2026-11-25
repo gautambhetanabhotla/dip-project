@@ -1,8 +1,5 @@
 # Poisson image editing
 
-Course project for Digital Image Processing: an implementation and analysis of
-P. Pérez, M. Gangnet and A. Blake, *Poisson Image Editing*, SIGGRAPH 2003.
-
 - `lib/` — the image-editing library (NumPy, SciPy sparse matrices, OpenCV for I/O and edges)
 - `gui/` — a PySide6 (Qt) photo editor exposing every tool of the paper
 - `experiments/` — scripts that produce every figure, table and chart of the report
@@ -16,24 +13,11 @@ P. Pérez, M. Gangnet and A. Blake, *Poisson Image Editing*, SIGGRAPH 2003.
 pip install -r requirements.txt      # numpy, scipy, opencv-python-headless, PySide6, matplotlib, pytest
 ```
 
-## The editor
+Launching the GUI:
 
 ```sh
 python -m gui                         # or: python -m gui destination.jpg source.jpg
 ```
-
-- **Cloning** (seamless, mixed, monochrome transfer, averaged gradients): open a destination
-  (Ctrl+O) and a source (Ctrl+Shift+O) — or *Use destination as source* to hide objects — select
-  a loose region of the source and drag the dashed patch on the destination. With *Recompute while
-  editing* on, the result follows the patch (the sparse factorisation is cached, so each update is
-  cheap). *Commit* (Ctrl+Enter) keeps the result; Ctrl+Z undoes.
-- **Selection editing** (texture flattening, illumination change, colour change, background
-  decolourisation, seamless tiling): select the region directly on the destination.
-- Selection tools: lasso `L`, rectangle `R`, ellipse `E`, brush `B`, eraser `X`, pan `H`;
-  Shift adds, Alt/Ctrl subtracts, Esc clears. Wheel zooms, middle button pans, `F` fits.
-- *Compare…* shows the current edit with cut-and-paste, feathering, Laplacian pyramid, OpenCV and
-  the other Poisson modes. The panel reports the time of each pipeline stage.
-- *Examples* loads every scene used in the report.
 
 ## The library
 
@@ -55,12 +39,7 @@ Every function takes `solver=` — `"direct"` (sparse LU, default), `"multigrid"
 ## Reproducing the report
 
 ```sh
-python -m experiments.scenes          # presets, masks and derived images in samples/
-python -m experiments.figures         # figure panels and quality metrics
-python -m experiments.benchmark       # timings (~2 minutes, peak memory < 1 GB)
-python -m experiments.plots           # charts
-QT_QPA_PLATFORM=offscreen python -m experiments.screenshots
-typst compile report/main.typ
+make
 ```
 
 ### Optional: comparison with the C++ implementation by cheind
