@@ -65,6 +65,7 @@ class MainWindow(QMainWindow):
         self._scaled: tuple[Any, np.ndarray, np.ndarray] | None = None
         self._patch_origin = (0, 0)
         self._offset: tuple[int, int] | None = None
+        self._scale_at_drag = 1.0
         self._job_id = 0
         self._param_widgets: dict[str, QWidget] = {}
         self._presets: dict[str, dict] = {}
@@ -95,6 +96,10 @@ class MainWindow(QMainWindow):
         self.target_canvas.mask_changed.connect(self._on_target_mask_changed)
         self.target_canvas.patch.moved.connect(self._on_patch_moved)
         self.target_canvas.patch.released.connect(self._on_patch_released)
+        self.target_canvas.patch.resize_started.connect(self._on_patch_resize_started)
+        self.target_canvas.patch.resize_dragged.connect(
+            lambda ratio: self.set_source_scale(self._scale_at_drag * ratio))
+        self.target_canvas.patch.wheel_resized.connect(self.scale_source_by)
         for canvas, name in ((self.source_canvas, "source"), (self.target_canvas, "destination")):
             canvas.cursor_moved.connect(
                 lambda x, y, name=name: self._show_cursor(name, x, y))
@@ -247,9 +252,17 @@ class MainWindow(QMainWindow):
         self.act_commit = action("Commit result", self.commit, "Ctrl+Return")
         self.act_clear = action("Clear selection", self.clear_selection, "Escape")
         self.act_fit = action("Fit to window", self.fit_views, "F")
+        self.act_enlarge = action("Enlarge source patch", lambda: self.scale_source_by(1.1),
+                                  tip="Make the cloned object 10% bigger")
+        self.act_enlarge.setShortcuts([QKeySequence("+"), QKeySequence("=")])
+        self.act_shrink = action("Shrink source patch", lambda: self.scale_source_by(1 / 1.1),
+                                 "-", tip="Make the cloned object 10% smaller")
+        self.act_reset_scale = action("Original source size", lambda: self.set_source_scale(1.0),
+                                      "0")
         self.act_video = action("&Video editor…", self.open_video_editor, "Ctrl+Shift+V",
                                 tip="Clone a tracked subject from one video into another")
-        for act in (self.act_apply, self.act_commit, self.act_clear, self.act_fit):
+        for act in (self.act_apply, self.act_commit, self.act_clear, self.act_fit,
+                    self.act_enlarge, self.act_shrink, self.act_reset_scale):
             self.addAction(act)
 
         file_menu = self.menuBar().addMenu("&File")
@@ -262,7 +275,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(action("&Quit", self.close, QKeySequence.StandardKey.Quit))
         edit_menu = self.menuBar().addMenu("&Edit")
         for act in (self.act_undo, self.act_redo, None, self.act_apply, self.act_commit,
-                    self.act_clear):
+                    self.act_clear, None, self.act_enlarge, self.act_shrink,
+                    self.act_reset_scale):
             edit_menu.addSeparator() if act is None else edit_menu.addAction(act)
         examples = self.menuBar().addMenu("E&xamples")
         self._fill_examples(examples)
@@ -591,6 +605,18 @@ class MainWindow(QMainWindow):
         self._refresh_display()
         self.request_compute()
 
+    def set_source_scale(self, scale: float) -> None:
+        """Resize the cloned object (clamped to the range of the scale parameter)."""
+        widget = self._param_widgets.get("scale")
+        if widget is not None and self._patch_ready():
+            widget.setValue(scale)  # -> _on_param_changed -> _on_scale_changed
+
+    def scale_source_by(self, factor: float) -> None:
+        self.set_source_scale(self.params().get("scale", 1.0) * factor)
+
+    def _on_patch_resize_started(self) -> None:
+        self._scale_at_drag = self.params().get("scale", 1.0)
+
     def _on_scale_changed(self) -> None:
         patch = self.target_canvas.patch
         old_center = patch.pos() + patch.boundingRect().center()
@@ -836,7 +862,8 @@ class MainWindow(QMainWindow):
             "2. Select a loose region of the source with the lasso, rectangle, ellipse or brush "
             "(Shift adds, Alt/Ctrl subtracts).<br>"
             "3. Drag the dashed patch on the destination. With live preview on, the Poisson "
-            "result follows the patch.<br>"
+            "result follows the patch. Resize it by dragging a corner handle, with Ctrl+wheel "
+            "over the patch, or with + / - (0 restores the original size).<br>"
             "4. Commit (Ctrl+Enter) to keep the result and continue editing.<br><br>"
             "<b>Selection editing</b> (texture flattening, illumination, colour, "
             "decolourisation, tiling)<br>Select the region directly on the destination.<br><br>"

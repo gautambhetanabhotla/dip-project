@@ -38,7 +38,8 @@ class Operation:
 
 
 SCALE = Param("scale", "Source scale", "float", 1.0, 0.1, 4.0, 0.05, 2,
-              "Resample the source before cloning")
+              "Resample the source before cloning (also: drag a corner of the patch, "
+              "Ctrl+wheel over it, or + / -)")
 
 OPERATIONS: dict[str, Operation] = {op.key: op for op in [
     Operation(

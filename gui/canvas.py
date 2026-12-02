@@ -23,6 +23,7 @@ from lib.masks import ellipse_mask, polygon_mask, rectangle_mask, stroke_mask
 from .qt_utils import mask_path, overlay_image, to_pixmap
 
 TOOLS = ("lasso", "rect", "ellipse", "brush", "eraser", "pan")
+HANDLE_PX = 9  # on-screen size of the patch's resize handles
 
 
 def cosmetic_pen(color: QColor, width: float = 1.5, dashed: bool = False) -> QPen:
@@ -38,10 +39,16 @@ class PatchItem(QGraphicsObject):
 
     It snaps to whole pixels; ``show_pixels`` toggles between the semi-
     transparent source pixels and a bare outline (when a result is shown).
+    Dragging one of the corner handles resizes it about its centre: the item
+    only reports the requested size (``resize_dragged``, as a ratio to the size
+    when the drag started); the owner resamples the source and updates it.
     """
 
     moved = Signal()
     released = Signal()
+    resize_started = Signal()
+    resize_dragged = Signal(float)
+    wheel_resized = Signal(float)  # multiplicative factor (Ctrl + wheel over the patch)
 
     def __init__(self) -> None:
         super().__init__()
@@ -49,6 +56,8 @@ class PatchItem(QGraphicsObject):
         self._outline = QPainterPath()
         self._scale = 1.0
         self.show_pixels = True
+        self._resizing: tuple[QPointF, float] | None = None  # (centre in scene, start distance)
+        self.setAcceptHoverEvents(True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
         self.setCursor(Qt.CursorShape.SizeAllCursor)
@@ -77,6 +86,62 @@ class PatchItem(QGraphicsObject):
         painter.drawPath(self._outline)
         painter.setPen(cosmetic_pen(QColor(255, 220, 60), 1.5, dashed=True))
         painter.drawPath(self._outline)
+        painter.setPen(cosmetic_pen(QColor(20, 20, 20), 1.0))
+        painter.setBrush(QColor(255, 220, 60))
+        for handle in self.handles():
+            painter.drawRect(handle)
+
+    # ------------------------------------------------------------------ resize handles
+    def handles(self) -> list[QRectF]:
+        """Corner handles (top-left, top-right, bottom-left, bottom-right) in item
+        coordinates, inside the patch so that they need no extra bounding area."""
+        w, h = self._image.width(), self._image.height()
+        if w == 0 or h == 0:
+            return []
+        views = self.scene().views() if self.scene() is not None else []
+        zoom = views[0].transform().m11() if views else 1.0
+        s = min(HANDLE_PX / zoom, w / 3, h / 3)
+        return [QRectF(x, y, s, s) for y in (0, h - s) for x in (0, w - s)]
+
+    def handle_at(self, pos: QPointF) -> int | None:
+        for i, handle in enumerate(self.handles()):
+            if handle.contains(pos):
+                return i
+        return None
+
+    def _centre(self) -> QPointF:
+        return self.mapToScene(QPointF(self._image.width() / 2, self._image.height() / 2))
+
+    @staticmethod
+    def _distance(a: QPointF, b: QPointF) -> float:
+        return float(np.hypot(a.x() - b.x(), a.y() - b.y()))
+
+    def hoverMoveEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        i = self.handle_at(event.pos())
+        if i is None:
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+        elif i in (0, 3):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        else:
+            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+        super().hoverMoveEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self.handle_at(event.pos()) is not None):
+            centre = self._centre()
+            self._resizing = (centre, max(self._distance(event.scenePos(), centre), 1.0))
+            self.resize_started.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if self._resizing is not None:
+            centre, d0 = self._resizing
+            self.resize_dragged.emit(self._distance(event.scenePos(), centre) / d0)
+            return
+        super().mouseMoveEvent(event)
 
     def itemChange(self, change, value):  # noqa: N802 (Qt API)
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange:
@@ -86,7 +151,10 @@ class PatchItem(QGraphicsObject):
         return super().itemChange(change, value)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 (Qt API)
-        super().mouseReleaseEvent(event)
+        if self._resizing is not None:
+            self._resizing = None
+        else:
+            super().mouseReleaseEvent(event)
         self.released.emit()
 
 
@@ -195,8 +263,13 @@ class ImageCanvas(QGraphicsView):
 
     def wheelEvent(self, event) -> None:  # noqa: N802 (Qt API)
         steps = event.angleDelta().y() / 120.0
-        if steps:
-            self.zoom(1.2 ** steps)
+        if not steps:
+            return
+        if (event.modifiers() & Qt.KeyboardModifier.ControlModifier
+                and self._over_patch(event)):
+            self.patch.wheel_resized.emit(1.1 ** steps)  # resize the patch, not the view
+            return
+        self.zoom(1.2 ** steps)
 
     # ------------------------------------------------------------------ mouse
     def _scene_pos(self, event) -> QPointF:
