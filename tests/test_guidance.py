@@ -31,6 +31,29 @@ def test_mixed_gradients_pick_the_stronger(rng):
     assert np.all(from_f | from_g)
 
 
+def test_soft_mixed_gradients_interpolate_average_and_hard_choice(rng):
+    f = rng.uniform(0, 255, (8, 9, 3))
+    g = rng.uniform(0, 255, (8, 9, 3))
+    df, dg = gd.gradient(f), gd.gradient(g)
+    # k = 1: weights proportional to the magnitudes, edge by edge
+    v = gd.soft_mixed_gradients(f, g, sharpness=1.0)
+    w = np.abs(dg.vx) / (np.abs(dg.vx) + np.abs(df.vx))
+    np.testing.assert_allclose(v.vx, w * dg.vx + (1 - w) * df.vx)
+    # k = 0: the plain average; large k: the hard choice of eq. (13)
+    avg = gd.blended_gradients(f, g, 0.5)
+    np.testing.assert_allclose(gd.soft_mixed_gradients(f, g, sharpness=0.0).vy, avg.vy)
+    # (compared where one magnitude clearly wins; large k must not underflow to 0 / 0)
+    hard = gd.mixed_gradients(f, g)
+    sharp = gd.soft_mixed_gradients(f, g, sharpness=2000.0)
+    for a, b, h, v in ((df.vx, dg.vx, hard.vx, sharp.vx), (df.vy, dg.vy, hard.vy, sharp.vy)):
+        clear = np.abs(np.log(np.abs(a) / np.abs(b))) > np.log(1.05)
+        assert clear.mean() > 0.8
+        np.testing.assert_allclose(v[clear], h[clear], atol=1e-6)
+    # the joint weight is shared by the channels of an edge
+    joint = gd.soft_mixed_gradients(f, g, per_channel=False)
+    assert joint.vx.shape == df.vx.shape
+
+
 def test_blended_gradients_are_linear(rng):
     f = rng.uniform(0, 1, (6, 7, 1))
     g = rng.uniform(0, 1, (6, 7, 1))

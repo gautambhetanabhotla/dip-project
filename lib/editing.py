@@ -343,26 +343,40 @@ def mixed_clone(
     monochrome: bool = False,
     solver: str = "direct",
     solver_options: dict[str, Any] | None = None,
+    soft: bool = False,
+    soft_sharpness: float = 1.0,
     sharpness: float = 2.0,
     sigma: float = 2.0,
     detail_sigma: float = 8.0,
 ) -> EditResult:
     """Mixed seamless cloning: keep the stronger of ``∇f*`` and ``∇g`` (eq. 12-13).
 
+    With ``soft=True`` the Poisson solvers use the weighted field
+    ``w ∇g + (1 - w) ∇f*`` of :func:`lib.guidance.soft_mixed_gradients`
+    instead of the hard choice, with ``w`` from the edge magnitudes raised to
+    ``soft_sharpness`` (1: weights proportional to the magnitudes).
+
     The mixed field is not a gradient, so with the MVC solvers (``"mvc"``,
-    ``"mvc-exact"``) an approximation is cloned instead: the soft blend
-    ``alpha g + (1 - alpha) f*``, done separately for base colour and detail
-    (:func:`lib.guidance.mixed_potential`).  ``sharpness`` and ``sigma`` set how
-    hard and how smooth the per-pixel choice is, ``detail_sigma`` where base
-    colour ends and detail begins.  The Poisson solvers ignore these three.
+    ``"mvc-exact"``) an approximation is cloned instead (always soft): the
+    blend ``alpha g + (1 - alpha) f*``, done separately for base colour and
+    detail (:func:`lib.guidance.mixed_potential`).  ``sharpness`` and ``sigma``
+    set how hard and how smooth the per-pixel choice is, ``detail_sigma``
+    where base colour ends and detail begins.  The Poisson solvers ignore these
+    three, and MVC ignores ``soft`` and ``soft_sharpness``.
     """
     potential = None
     if solver in mvc.MVC_SOLVERS:
         def potential(f, g):
             return gd.mixed_potential(f, g, per_channel, sharpness, sigma, detail_sigma)
+
+    def field(f, g):
+        if soft:
+            return gd.soft_mixed_gradients(f, g, per_channel=per_channel,
+                                           sharpness=soft_sharpness)
+        return gd.mixed_gradients(f, g, per_channel=per_channel)
+
     return _clone(
-        source, target, mask, offset,
-        lambda f, g: gd.mixed_gradients(f, g, per_channel=per_channel),
+        source, target, mask, offset, field,
         monochrome=monochrome, solver=solver, solver_options=solver_options,
         potential=potential,
     )

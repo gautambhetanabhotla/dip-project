@@ -90,6 +90,8 @@ def test_mixed_clone_of_identical_images_is_identity(scene):
     _, target, _ = scene
     mask = blob_mask(target.shape[:2], (20, 30), (10, 10))
     np.testing.assert_allclose(lib.mixed_clone(target, target, mask).image, target, atol=1e-9)
+    soft = lib.mixed_clone(target, target, mask, soft=True)
+    np.testing.assert_allclose(soft.image, target, atol=1e-9)
 
 
 def test_monochrome_transfer_imports_only_luminance(scene):

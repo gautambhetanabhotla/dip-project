@@ -52,6 +52,12 @@ OPERATIONS: dict[str, Operation] = {op.key: op for op in [
         "objects with holes, transparent objects or objects next to destination structure.",
         (Param("per_channel", "Choose per channel", "bool", True,
                tooltip="Unchecked: choose by colour-vector magnitude (avoids hue shifts)"),
+         Param("soft", "Soft choice", "bool", False,
+               tooltip="Poisson solvers: weight the two gradients by their magnitudes "
+                       "instead of keeping the stronger one"),
+         Param("soft_sharpness", "Soft choice sharpness", "float", 1.0, 0.0, 8.0, 0.5, 1,
+               "Poisson solvers, soft choice: 1 weights by magnitude, higher values approach "
+               "the hard choice, 0 averages"),
          Param("sharpness", "MVC choice sharpness", "float", 2.0, 0.5, 8.0, 0.5, 1,
                "MVC only: how hard the per-pixel choice between source and destination is"),
          Param("sigma", "MVC choice smoothing", "float", 2.0, 0.0, 10.0, 0.5, 1,
@@ -142,6 +148,8 @@ def run_operation(
         if key == "mixed":
             return lib.mixed_clone(source, target, source_mask, offset,
                                    per_channel=bool(p.get("per_channel", True)),
+                                   soft=bool(p.get("soft", False)),
+                                   soft_sharpness=float(p.get("soft_sharpness", 1.0)),
                                    sharpness=float(p.get("sharpness", 2.0)),
                                    sigma=float(p.get("sigma", 2.0)),
                                    detail_sigma=float(p.get("detail_sigma", 8.0)), **kw)

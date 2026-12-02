@@ -107,6 +107,51 @@ def mixed_gradients(
     )
 
 
+def _soft_choice(ma: np.ndarray, mb: np.ndarray, sharpness: float) -> np.ndarray:
+    """``ma^k / (ma^k + mb^k)`` for magnitudes ``ma, mb >= 0`` (``0.5`` where both vanish).
+
+    Evaluated as ``1 / (1 + exp(k (log mb - log ma)))`` so that large ``k``
+    does not underflow to ``0 / 0``.
+    """
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        t = sharpness * (np.log(mb) - np.log(ma))
+        w = 1.0 / (1.0 + np.exp(np.clip(t, -700.0, 700.0)))
+    return np.where((ma <= 0) & (mb <= 0), 0.5, np.nan_to_num(w, nan=0.5))
+
+
+def _magnitude_weight(a: np.ndarray, b: np.ndarray, per_channel: bool,
+                      sharpness: float) -> np.ndarray:
+    """``|a|^k / (|a|^k + |b|^k)`` edge by edge (``0.5`` where both vanish)."""
+    if per_channel:
+        ma, mb = np.abs(a), np.abs(b)
+    else:
+        ma = np.sqrt((a * a).sum(axis=-1, keepdims=True))
+        mb = np.sqrt((b * b).sum(axis=-1, keepdims=True))
+    return _soft_choice(ma, mb, sharpness)
+
+
+def soft_mixed_gradients(
+    destination: np.ndarray, source: np.ndarray, per_channel: bool = True,
+    sharpness: float = 1.0,
+) -> GuidanceField:
+    """Soft mixed cloning: ``v = w grad g + (1 - w) grad f*`` edge by edge.
+
+    The weight comes from the magnitudes of the two edge differences,
+
+        w = |g_p - g_q|^k / (|g_p - g_q|^k + |f*_p - f*_q|^k),     k = sharpness,
+
+    so the stronger difference dominates without the abrupt switch of eq. (13),
+    which it recovers as ``k -> inf``; ``k = 0`` gives the plain average of
+    :func:`blended_gradients`.  ``per_channel`` works as in
+    :func:`mixed_gradients`.  Like the hard choice the field is not a gradient,
+    so it needs a Poisson solve.
+    """
+    d, s = gradient(destination), gradient(source)
+    wx = _magnitude_weight(s.vx, d.vx, per_channel, sharpness)
+    wy = _magnitude_weight(s.vy, d.vy, per_channel, sharpness)
+    return GuidanceField(wx * s.vx + (1.0 - wx) * d.vx, wy * s.vy + (1.0 - wy) * d.vy)
+
+
 def _blur(image: np.ndarray, sigma: float) -> np.ndarray:
     """Gaussian blur of an ``(H, W, C)`` array (identity for ``sigma <= 0``).
 
@@ -151,9 +196,7 @@ def mixed_weight(
         md = np.sqrt((md * md).sum(axis=-1, keepdims=True))
         ms = np.sqrt((ms * ms).sum(axis=-1, keepdims=True))
     md, ms = _blur(md, sigma), _blur(ms, sigma)
-    peak = max(float(md.max()), float(ms.max()), 1e-12)
-    pd, ps = (md / peak) ** sharpness, (ms / peak) ** sharpness
-    alpha = np.where(pd + ps > 1e-12, ps / np.maximum(pd + ps, 1e-12), 0.5)
+    alpha = _soft_choice(ms, md, sharpness)
     return np.clip(_blur(alpha, sigma), 0.0, 1.0)
 
 

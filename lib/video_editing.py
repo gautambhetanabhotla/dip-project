@@ -48,7 +48,7 @@ from scipy import fft
 
 from . import baselines
 from .editing import align_source, guided_interpolation
-from .guidance import import_gradients, mixed_gradients, mixed_potential
+from .guidance import import_gradients, mixed_gradients, mixed_potential, soft_mixed_gradients
 from .image import as_float, gray3, to_uint8
 from .metrics import band_energy, composite_field
 from .solvers import FactorCache
@@ -117,6 +117,8 @@ class VideoSettings:
     mixed_sharpness: float = 2.0  # MVC mixed: see lib.guidance.mixed_potential
     mixed_sigma: float = 2.0
     mixed_detail_sigma: float = 8.0
+    mixed_soft: bool = False  # Poisson mixed: weighted instead of hard choice
+    mixed_soft_sharpness: float = 1.0
     metrics: bool = True
 
     def validate(self) -> None:
@@ -253,7 +255,11 @@ def _membrane_solve(ctx: _Context, fr: _Frame, g: np.ndarray, f_star: np.ndarray
                     prior=None) -> tuple[np.ndarray, Any]:
     s = ctx.s
     if s.mode == "mixed" and s.blend != "mvc":
-        field_, source = mixed_gradients(f_star, g), None
+        if s.mixed_soft:
+            field_ = soft_mixed_gradients(f_star, g, sharpness=s.mixed_soft_sharpness)
+        else:
+            field_ = mixed_gradients(f_star, g)
+        source = None
     else:
         field_, source = import_gradients(g), g
     solver = "mvc" if s.blend == "mvc" else s.solver

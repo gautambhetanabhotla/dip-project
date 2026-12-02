@@ -145,8 +145,21 @@ def test_video_window_mvc_mixed_controls(video_window):
     w.detail_sigma_spin.setValue(8.0)
     two_band = w.run_sync().frames
     assert len(raw) == 6 and any(not np.array_equal(a, b) for a, b in zip(raw, two_band))
+    assert not w.blend_form.isRowVisible(w.soft_check)
     w.blend_combo.setCurrentIndex(w.blend_combo.findData("poisson"))
     assert not w.blend_form.isRowVisible(w.detail_sigma_spin)
+    from lib.video import Clip
+
+    rng = np.random.default_rng(1)  # a textured destination, so both gradients matter
+    w.set_target(Clip([rng.uniform(60, 200, (70, 90, 3)).astype(np.uint8) for _ in range(6)]))
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("mixed"))
+    assert w.blend_form.isRowVisible(w.soft_check)
+    assert not w.blend_form.isRowVisible(w.soft_sharpness_spin)
+    hard = w.run_sync().frames
+    w.soft_check.setChecked(True)
+    assert w.blend_form.isRowVisible(w.soft_sharpness_spin) and w.settings().mixed_soft
+    soft = w.run_sync().frames
+    assert any(not np.array_equal(a, b) for a, b in zip(hard, soft))
 
 
 def test_video_window_drag_moves_every_frame(video_window):

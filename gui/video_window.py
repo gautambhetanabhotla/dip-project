@@ -253,6 +253,14 @@ class VideoWindow(QMainWindow):
         self.detail_sigma_spin = self._spin("float", 8.0, 0.0, 32.0, 1.0, 1)
         self.detail_sigma_spin.setToolTip("Scale (pixels) separating base colour from detail; "
                                           "0 blends the raw images")
+        # Poisson mixed cloning: weight the two gradients instead of keeping the stronger
+        self.soft_check = QCheckBox("Weight gradients by magnitude")
+        self.soft_check.setToolTip("Soft mixed cloning: w grad g + (1 - w) grad f* instead of "
+                                   "keeping the stronger gradient")
+        self.soft_check.toggled.connect(self._on_settings_changed)
+        self.soft_sharpness_spin = self._spin("float", 1.0, 0.0, 8.0, 0.5, 1)
+        self.soft_sharpness_spin.setToolTip("1 weights by magnitude, higher values approach the "
+                                            "hard choice, 0 averages")
         form.addRow("Method", self.blend_combo)
         form.addRow("Mode", self.mode_combo)
         form.addRow("Solver", self.solver_combo)
@@ -260,6 +268,8 @@ class VideoWindow(QMainWindow):
         form.addRow("Choice sharpness", self.sharpness_spin)
         form.addRow("Choice smoothing", self.choice_sigma_spin)
         form.addRow("Detail scale (px)", self.detail_sigma_spin)
+        form.addRow("Soft choice", self.soft_check)
+        form.addRow("Soft sharpness", self.soft_sharpness_spin)
         self.blend_form = form
         layout.addWidget(box)
 
@@ -421,6 +431,8 @@ class VideoWindow(QMainWindow):
             mixed_sharpness=self.sharpness_spin.value(),
             mixed_sigma=self.choice_sigma_spin.value(),
             mixed_detail_sigma=self.detail_sigma_spin.value(),
+            mixed_soft=self.soft_check.isChecked(),
+            mixed_soft_sharpness=self.soft_sharpness_spin.value(),
             metrics=self.metrics_check.isChecked())
 
     def _set_tool(self, key: str) -> None:
@@ -606,6 +618,10 @@ class VideoWindow(QMainWindow):
         mvc_mixed = blend == "mvc" and self.mode_combo.currentData() == "mixed"
         for w in (self.sharpness_spin, self.choice_sigma_spin, self.detail_sigma_spin):
             self.blend_form.setRowVisible(w, mvc_mixed)
+        poisson_mixed = blend == "poisson" and self.mode_combo.currentData() == "mixed"
+        self.blend_form.setRowVisible(self.soft_check, poisson_mixed)
+        self.blend_form.setRowVisible(self.soft_sharpness_spin,
+                                      poisson_mixed and self.soft_check.isChecked())
         rows = {
             "average": (self.history_spin, self.decay_spin, self.falloff_spin),
             "regularized": (self.lam_spin,),
