@@ -107,6 +107,100 @@ def mixed_gradients(
     )
 
 
+def _blur(image: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian blur of an ``(H, W, C)`` array (identity for ``sigma <= 0``).
+
+    Wide blurs (``sigma >= 8``) run on a copy shrunk by ``sigma / 4`` and are
+    resized back: the result is smooth at that scale, so little is lost.
+    """
+    if sigma <= 0:
+        return image
+    h, w = image.shape[:2]
+    k = int(sigma // 4)
+    if k >= 2 and min(h, w) >= 4 * k:
+        small = cv2.resize(image, (max(w // k, 1), max(h // k, 1)), interpolation=cv2.INTER_AREA)
+        small = cv2.GaussianBlur(small, (0, 0), sigma / k, borderType=cv2.BORDER_REFLECT)
+        out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+    else:
+        out = cv2.GaussianBlur(image, (0, 0), sigma, borderType=cv2.BORDER_REFLECT)
+    return out.reshape(image.shape)
+
+
+def mixed_weight(
+    destination: np.ndarray,
+    source: np.ndarray,
+    per_channel: bool = True,
+    sharpness: float = 2.0,
+    sigma: float = 2.0,
+) -> np.ndarray:
+    """Soft per-pixel choice ``alpha`` in [0, 1] between source and destination.
+
+    ``alpha -> 1`` where the source gradient is stronger, ``-> 0`` where the
+    destination's is.  The gradient magnitudes ``m_g``, ``m_f`` are averaged
+    with a Gaussian of width ``sigma`` and compared through
+
+        alpha = m_g^k / (m_g^k + m_f^k),     k = sharpness,
+
+    which is scale invariant and tends to the hard choice of eq. (13) as
+    ``k -> inf``.  ``alpha`` itself is smoothed with ``sigma`` again, because
+    any sharp transition in it becomes a spurious edge of the result.
+    Returns ``(H, W, C)``, or ``(H, W, 1)`` when ``per_channel`` is False.
+    """
+    md, ms = pixel_gradient_norm(destination), pixel_gradient_norm(source)
+    if not per_channel:
+        md = np.sqrt((md * md).sum(axis=-1, keepdims=True))
+        ms = np.sqrt((ms * ms).sum(axis=-1, keepdims=True))
+    md, ms = _blur(md, sigma), _blur(ms, sigma)
+    peak = max(float(md.max()), float(ms.max()), 1e-12)
+    pd, ps = (md / peak) ** sharpness, (ms / peak) ** sharpness
+    alpha = np.where(pd + ps > 1e-12, ps / np.maximum(pd + ps, 1e-12), 0.5)
+    return np.clip(_blur(alpha, sigma), 0.0, 1.0)
+
+
+#: the base-colour choice averages gradient magnitudes over this many detail_sigma
+BASE_REACH = 4.0
+
+
+def mixed_potential(
+    destination: np.ndarray,
+    source: np.ndarray,
+    per_channel: bool = True,
+    sharpness: float = 2.0,
+    sigma: float = 2.0,
+    detail_sigma: float = 8.0,
+) -> np.ndarray:
+    """Image whose gradient approximates the mixed field, for MVC cloning.
+
+    The mixed field of eq. (12)-(13) is not the gradient of any image, so the
+    MVC shortcut ``f = g + r`` does not apply to it.  Instead MVC clones a soft
+    blend ``g' = alpha g + (1 - alpha) f*`` (see :func:`mixed_weight`), whose
+    gradient ``alpha grad g + (1 - alpha) grad f* + (g - f*) grad alpha`` is
+    close to the mixed field wherever the last term is small.
+
+    That term is large when the two images differ in base colour (white paper
+    on an orange wall), so the blend is done in two bands, split by a Gaussian
+    ``G`` of width ``detail_sigma``, each with its own choice:
+
+        g' = [beta G*g + (1 - beta) G*f*] + [alpha (g - G*g) + (1 - alpha) (f* - G*f*)]
+
+    ``alpha`` compares the detail gradients locally (width ``sigma``).
+    ``beta`` compares the large-scale gradients of ``G*g`` and ``G*f*``
+    averaged over ``BASE_REACH * detail_sigma``: a flat region enclosed by
+    strong source structure (the core of a galaxy) keeps the source's base
+    colour, a flat region with only thin strokes (a sheet of paper) takes the
+    destination's.  ``detail_sigma = 0`` uses the single-band blend.
+    """
+    f, g = as_float(destination), as_float(source)
+    if detail_sigma <= 0:
+        alpha = mixed_weight(f, g, per_channel, sharpness, sigma)
+        return alpha * g + (1.0 - alpha) * f
+    low_f, low_g = _blur(f, detail_sigma), _blur(g, detail_sigma)
+    beta = mixed_weight(low_f, low_g, per_channel, sharpness, BASE_REACH * detail_sigma)
+    alpha = mixed_weight(f - low_f, g - low_g, per_channel, sharpness, sigma)
+    low = beta * low_g + (1.0 - beta) * low_f
+    return low + alpha * (g - low_g) + (1.0 - alpha) * (f - low_f)
+
+
 def blended_gradients(
     destination: np.ndarray, source: np.ndarray, weight: float = 0.5
 ) -> GuidanceField:

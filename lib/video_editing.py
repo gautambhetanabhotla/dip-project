@@ -48,7 +48,7 @@ from scipy import fft
 
 from . import baselines
 from .editing import align_source, guided_interpolation
-from .guidance import import_gradients, mixed_gradients
+from .guidance import import_gradients, mixed_gradients, mixed_potential
 from .image import as_float, gray3, to_uint8
 from .metrics import band_energy, composite_field
 from .solvers import FactorCache
@@ -81,8 +81,8 @@ def supported_modes(blend: str) -> list[str]:
     """Editing modes available for a blending method."""
     if blend == "poisson" or blend == "opencv":
         return ["seamless", "mixed", "monochrome"]
-    if blend == "mvc":
-        return ["seamless", "monochrome"]  # mixed gradients are not a gradient field
+    if blend == "mvc":  # mixed: MVC clones a blended potential (lib.guidance.mixed_potential)
+        return ["seamless", "mixed", "monochrome"]
     return ["seamless"]
 
 
@@ -114,6 +114,9 @@ class VideoSettings:
     pyramid_levels: int = 5
     suppress: bool = False
     kappa: float = 3.0
+    mixed_sharpness: float = 2.0  # MVC mixed: see lib.guidance.mixed_potential
+    mixed_sigma: float = 2.0
+    mixed_detail_sigma: float = 8.0
     metrics: bool = True
 
     def validate(self) -> None:
@@ -175,6 +178,7 @@ class _Context:
         self.n = len(self.offsets)
         self.cache = FactorCache(maxsize=8)
         self.timer = StageTimer()
+        self._potentials: dict[tuple, np.ndarray] = {}  # MVC mixed: g' per frame
 
     def mask(self, t: int) -> np.ndarray:
         return self.track.masks[min(t, self.track.n - 1)]
@@ -188,7 +192,12 @@ class _Context:
         return _Frame(t, roi, omega, self.offsets[t])
 
     def inputs(self, fr: _Frame) -> tuple[np.ndarray, np.ndarray]:
-        """Source ``g`` and destination ``f*`` on the ROI of a frame (float)."""
+        """Source ``g`` and destination ``f*`` on the ROI of a frame (float).
+
+        For MVC in mixed mode ``g`` is the blended potential ``g'`` of
+        :func:`lib.guidance.mixed_potential`, so every correction ``f - g``
+        (membrane averaging, blind pass, metrics) is relative to what MVC clones.
+        """
         _, g, _ = align_source(self.source.frame(fr.t), self.mask(fr.t),
                                self.target.frame(fr.t).shape, fr.offset)
         g = as_float(g)
@@ -197,6 +206,14 @@ class _Context:
             g = np.repeat(g[..., :1], f_star.shape[2], axis=2)
         if self.s.mode == "monochrome":
             g = gray3(g)
+        if self.s.mode == "mixed" and self.s.blend == "mvc":
+            key = (fr.t, *fr.origin, *fr.shape, *fr.offset)  # slices are unhashable < 3.12
+            if key not in self._potentials:
+                with self.timer.stage("guidance"):
+                    self._potentials[key] = mixed_potential(
+                        f_star, g, sharpness=self.s.mixed_sharpness, sigma=self.s.mixed_sigma,
+                        detail_sigma=self.s.mixed_detail_sigma)
+            g = self._potentials[key]
         return g, f_star
 
     def map_between(self, t: int, s: int) -> np.ndarray:
@@ -235,7 +252,7 @@ def _support(omega: np.ndarray) -> np.ndarray:
 def _membrane_solve(ctx: _Context, fr: _Frame, g: np.ndarray, f_star: np.ndarray,
                     prior=None) -> tuple[np.ndarray, Any]:
     s = ctx.s
-    if s.mode == "mixed":
+    if s.mode == "mixed" and s.blend != "mvc":
         field_, source = mixed_gradients(f_star, g), None
     else:
         field_, source = import_gradients(g), g

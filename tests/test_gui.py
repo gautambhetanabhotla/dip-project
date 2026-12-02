@@ -124,6 +124,31 @@ def test_video_window_processes_every_temporal_strategy(video_window):
     assert w.track.method == "template"
 
 
+def test_video_window_mvc_mixed_controls(video_window):
+    w = video_window
+    source, target = _clips()
+    w.set_source(source)
+    w.set_target(target)
+    mask = np.zeros((60, 80), bool)
+    mask[20:40, 25:50] = True
+    w.source_canvas.set_mask(mask, notify=True)
+    w.tracker_combo.setCurrentIndex(w.tracker_combo.findData("template"))
+    w.blend_combo.setCurrentIndex(w.blend_combo.findData("mvc"))
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("seamless"))
+    assert not w.blend_form.isRowVisible(w.detail_sigma_spin)
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("mixed"))
+    assert w.blend_form.isRowVisible(w.detail_sigma_spin)
+    w.detail_sigma_spin.setValue(0.0)
+    s = w.settings()
+    assert s.mode == "mixed" and s.mixed_detail_sigma == 0.0
+    raw = w.run_sync().frames
+    w.detail_sigma_spin.setValue(8.0)
+    two_band = w.run_sync().frames
+    assert len(raw) == 6 and any(not np.array_equal(a, b) for a, b in zip(raw, two_band))
+    w.blend_combo.setCurrentIndex(w.blend_combo.findData("poisson"))
+    assert not w.blend_form.isRowVisible(w.detail_sigma_spin)
+
+
 def test_video_window_drag_moves_every_frame(video_window):
     w = video_window
     source, target = _clips()

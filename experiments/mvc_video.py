@@ -146,6 +146,57 @@ def mvc_figures() -> None:
     plt.close(fig)
 
 
+#: crops ``(y0, y1, x0, x1)`` of the mixed-cloning scenes, as in experiments/figures.py
+MIXED_SCENES = {"wall_writing": (165, 335, 70, 430), "galaxy_tower": (55, 255, 350, 545)}
+
+
+def mvc_mixed() -> list[dict]:
+    """Mixed cloning with MVC (blended potential) against Poisson mixed cloning.
+
+    Compares, inside Ω, plain MVC seamless cloning, the single-band blend
+    (``detail_sigma = 0``) and the two-band blend used by default, and times the
+    first placement and a placement with cached coordinates.
+    """
+    scenes = load_scenes()
+    variants = {"seamless": None, "single": {"detail_sigma": 0.0}, "two_band": {}}
+    rows = []
+    for key, box in MIXED_SCENES.items():
+        s = scenes[key]
+        d = s.load()
+        args = (d["source"], d["target"], d["source_mask"], s.offset)
+        ref = lib.mixed_clone(*args)
+        omega = ref.mask
+        row = {"key": key, "title": s.title, "unknowns": ref.n_unknowns,
+               "poisson_ms": median_time(lambda: lib.mixed_clone(*args))[0] * 1e3}
+        images = {"poisson": ref.image}
+        for name, kw in variants.items():
+            if kw is None:
+                out = lib.seamless_clone(*args, solver="mvc")
+            else:
+                out = lib.mixed_clone(*args, solver="mvc", **kw)
+            diff = lib.image.as_float(out.image[ref.roi]) - lib.image.as_float(ref.image[ref.roi])
+            row[name] = {"rms": float(np.sqrt(np.mean(diff[omega] ** 2)))}
+            images[name] = out.image
+        cache = FactorCache()
+
+        def run(c=cache):
+            return lib.mixed_clone(*args, solver="mvc", solver_options={"cache": c})
+
+        first, _ = median_time(lambda: lib.mixed_clone(*args, solver="mvc"))
+        run()
+        cached, res = median_time(run)
+        row["two_band"].update(first_ms=first * 1e3, cached_ms=cached * 1e3,
+                               blend_ms=res.timings["guidance"] * 1e3)
+        rows.append(row)
+        y0, y1, x0, x1 = box
+        for name, img in images.items():
+            save(f"mvc/mixed_{key}_{name}.jpg", img[y0:y1, x0:x1])
+        print(f"  {key:13s} RMS vs Poisson mixed: seamless {row['seamless']['rms']:.2f}  "
+              f"single {row['single']['rms']:.2f}  two-band {row['two_band']['rms']:.2f}  "
+              f"({first * 1e3:.0f} / {cached * 1e3:.0f} ms vs {row['poisson_ms']:.0f} ms)")
+    return rows
+
+
 def mvc_timing() -> list[dict]:
     """Preprocessing and per-placement cost of MVC against the sparse direct solver."""
     source, target = canvas()
@@ -219,6 +270,10 @@ RUNS = [("poisson", "none"), ("poisson", "average"), ("poisson", "regularized"),
         ("naive", "none")]
 
 
+#: mixed cloning of the handwriting onto the panning wall: Poisson (the preset) against MVC
+WALL_RUNS = [("poisson", "none"), ("poisson", "regularized"), ("mvc", "none"), ("mvc", "average")]
+
+
 def video_runs() -> dict:
     presets = load_video_presets()
     p = presets["galaxy_launch"]
@@ -260,11 +315,26 @@ def video_runs() -> dict:
            xs.start + q["offset"][1]:xs.stop + q["offset"][1]] = True
     ttrk = tracking.track(wall.frames, region, method="klt")
     woffs = tracking.placement_offsets(strk, q["offset"], "target", ttrk)
-    wres = composite_video(still, wall, strk, woffs,
-                           VideoSettings(blend="poisson", mode="mixed", temporal="regularized"))
+    wall_rows, wall_out = [], {}
+    for blend, temporal in WALL_RUNS:
+        settings = VideoSettings(blend=blend, mode="mixed", temporal=temporal)
+        timing = composite_video(still, wall, strk, woffs,
+                                 VideoSettings(blend=blend, mode="mixed", temporal=temporal,
+                                               metrics=False))
+        res = composite_video(still, wall, strk, woffs, settings)
+        st = res.stats
+        wall_rows.append({"blend": blend, "temporal": temporal,
+                          "ms": timing.stats["ms_per_frame"], "warp": st["warp_error"]})
+        wall_out[(blend, temporal)] = res
+        print(f"  wall {blend:8s} {temporal:12s} {wall_rows[-1]['ms']:6.1f} ms  "
+              f"warp {st['warp_error']:.2f}")
+    wres = wall_out[("poisson", "regularized")]
+    mres = wall_out[("mvc", "average")]
     for i, t in enumerate((0, FRAMES // 2, FRAMES - 1)):
         save(f"video/wall_{i}.jpg", wres.frames[t])
+        save(f"video/wall_mvc_{i}.jpg", mres.frames[t])
     return {"runs": rows, "series": series, "wall": wres.stats | {"series": None},
+            "wall_runs": wall_rows,
             "times": times, "frames": FRAMES, "unknowns": rows[0]["unknowns"]}
 
 
@@ -294,8 +364,10 @@ def main() -> None:
     print("[mvc timing]")
     timing = mvc_timing()
     plot_mvc_timing(timing)
-    (DATA / "mvc.json").write_text(json.dumps({"accuracy": accuracy, "timing": timing},
-                                              indent=1) + "\n")
+    print("[mvc mixed cloning]")
+    mixed = mvc_mixed()
+    (DATA / "mvc.json").write_text(json.dumps({"accuracy": accuracy, "timing": timing,
+                                               "mixed": mixed}, indent=1) + "\n")
     print("[tracking]")
     tracks = tracking_accuracy()
     print("[video]")

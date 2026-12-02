@@ -171,8 +171,7 @@ def test_preview_frame_matches_processing():
 
 
 def test_invalid_combinations_are_rejected():
-    for s in (VideoSettings(blend="mvc", mode="mixed"),
-              VideoSettings(blend="mvc", temporal="spatiotemporal"),
+    for s in (VideoSettings(blend="mvc", temporal="spatiotemporal"),
               VideoSettings(blend="pyramid", temporal="average")):
         with pytest.raises(ValueError):
             s.validate()
@@ -188,3 +187,23 @@ def test_cancellation():
                         VideoSettings(), cancel=cancel)
     with pytest.raises(Cancelled):
         tracking.track(src.frames, mask, method="klt", cancel=cancel)
+
+
+@pytest.mark.parametrize("temporal", ["none", "average", "blind"])
+def test_mvc_mixed_video(temporal):
+    """MVC mixed cloning runs in video; without temporal coherence it is the image result."""
+    import lib
+
+    assert "mixed" in supported_modes("mvc")
+    src, mask = moving_clip(4)
+    dst = flickering_target(4)
+    trk = tracking.track(src.frames, mask, method="template")
+    offs = tracking.placement_offsets(trk, (2, 3), "follow")
+    s = VideoSettings(blend="mvc", mode="mixed", temporal=temporal, metrics=True)
+    result = composite_video(src, dst, trk, offs, s)
+    assert len(result.frames) == 4 and np.isfinite(result.stats["seam"])
+    frame, _ = composite_frame(src, dst, trk, offs, 2, s)
+    if temporal == "none":
+        assert np.array_equal(frame, result.frames[2])
+        still = lib.mixed_clone(src.frame(2), dst.frame(2), trk.masks[2], offs[2], solver="mvc")
+        assert np.abs(frame.astype(int) - still.image.astype(int)).max() <= 1

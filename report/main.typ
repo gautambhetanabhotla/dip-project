@@ -942,8 +942,8 @@ outlier are given zero weight and the rest renormalised, which removes smudging 
 selection cuts through an object. In the pipeline, building the coordinates replaces the
 assembly stage and evaluating the membrane replaces the solve. MVC is selectable wherever the
 guidance is the gradient of an image (seamless cloning, monochrome transfer, averaged
-gradients, colour change, decolourisation and tiling), but not for mixed cloning, texture
-flattening or illumination changes, whose guidance fields are not gradients.
+gradients, colour change, decolourisation and tiling), and approximately for mixed cloning
+(below), but not for texture flattening or illumination changes.
 
 #figure(
   panels(
@@ -1006,6 +1006,80 @@ better than factorising.
   caption: [Seamless cloning of a disk with MVC and with sparse LU: first placement of a
   selection and following placements (cached coordinates or factorisation).],
 ) <fig:mvc-timing>
+
+*Mixed cloning.* MVC relies on $f = g + r$, which requires the guidance to be the gradient
+of an image $g$. The mixed field of @sec:discrete-guidance generally has non-zero curl, so no
+such image exists. We approximate it instead: MVC clones a *potential* $g'$ whose gradient
+is close to the mixed field. The simplest choice is a soft per-pixel blend
+$ g' = alpha g + (1 - alpha) f^*, quad
+  alpha = m_g^k / (m_g^k + m_(f^*)^k), $
+where $m_g$ and $m_(f^*)$ are the gradient magnitudes of the source and destination averaged
+by a Gaussian ($sigma = 2$ px), $k = 2$, and $alpha$ is smoothed again so that it adds no edges
+of its own. As $k -> infinity$ the choice becomes the hard rule of the paper's eq. 13. But
+$ nabla g' = alpha nabla g + (1 - alpha) nabla f^* + (g - f^*) nabla alpha, $
+and the last term is large wherever the two images differ in base colour: in
+@fig:mvc-mixed the white of the paper leaks onto the bricks wherever $alpha > 0$, and the
+result is further from Poisson mixed cloning than plain seamless cloning is (@tab:mvc-mixed).
+We therefore blend in two bands, split by a Gaussian $G$ of width $sigma_d = 8$ px, each with
+its own choice:
+$ g' = [beta G * g + (1 - beta) G * f^*]
+  + [alpha (g - G * g) + (1 - alpha)(f^* - G * f^*)]. $
+$alpha$ compares the gradients of the detail layers, and $beta$ compares the gradients of
+$G * g$ and $G * f^*$, averaged over $4 sigma_d$. A flat region surrounded by strong source
+structure (the core of a galaxy) keeps the source's base colour; a flat region crossed only
+by thin strokes (a sheet of paper) takes the destination's, and its strokes are kept as
+detail. This is a heuristic, not a minimiser of @eq:discrete-energy for the mixed field, and the width $4 sigma_d$
+was chosen on the two scenes below. Blurs wider than 8 px are computed on a reduced copy of
+the image, which makes building $g'$ about five times faster without changing the result. The
+potential is computed in the guidance stage, after which MVC proceeds unchanged, and
+placements with cached coordinates stay fast.
+
+#{
+  let rows = json("data/mvc.json").mixed
+  let wall = rows.find(r => r.key == "wall_writing")
+  [On the handwriting scene the two-band potential reduces the difference to Poisson mixed
+  cloning from #num(wall.seamless.rms, d: 1) (plain MVC seamless cloning) to
+  #num(wall.two_band.rms, d: 1) grey levels RMS, and the bricks show through the paper as
+  with the Poisson solution (@fig:mvc-mixed). Building $g'$ costs
+  #num(wall.two_band.blend_ms, d: 0) ms, so a single placement is no faster than the
+  Poisson solve, but each further placement takes #num(wall.two_band.cached_ms, d: 0) ms
+  against #num(wall.poisson_ms, d: 0) ms.]
+}
+
+#figure(
+  {
+    let rows = ()
+    for r in json("data/mvc.json").mixed {
+      rows += (r.title, sep(r.unknowns), num(r.seamless.rms, d: 2), num(r.single.rms, d: 2),
+        num(r.two_band.rms, d: 2), num(r.poisson_ms, d: 0), num(r.two_band.first_ms, d: 0),
+        num(r.two_band.cached_ms, d: 0))
+    }
+    datatable(
+      columns: (1fr, auto, auto, auto, auto, auto, auto, auto),
+      align: (left,) + (right,) * 7,
+      header: ([Scene], [|Ω|], [Seamless], [One band], [Two bands], [Poisson], [MVC first],
+        [MVC cached]),
+      ..rows,
+    )
+  },
+  caption: [Mixed cloning with MVC. Left: RMS difference to Poisson mixed cloning inside Ω
+  (grey levels) for plain MVC seamless cloning and for the one- and two-band potentials.
+  Right: time in ms of Poisson mixed cloning (sparse LU) and of MVC with the two-band
+  potential, for the first placement and with cached coordinates.],
+) <tab:mvc-mixed>
+
+#figure(
+  panels(
+    panel("figures/mvc/mixed_wall_writing_poisson.jpg", [Poisson mixed cloning]),
+    panel("figures/mvc/mixed_wall_writing_seamless.jpg", [MVC seamless cloning]),
+    panel("figures/mvc/mixed_wall_writing_single.jpg", [MVC, one-band potential]),
+    panel("figures/mvc/mixed_wall_writing_two_band.jpg", [MVC, two-band potential]),
+    columns: 2,
+  ),
+  caption: [Mixed cloning of the handwriting of @fig:wall with mean-value coordinates. The
+  one-band blend carries the paper's colour onto the bricks; splitting base colour from detail
+  keeps the strokes and the bricks, as the Poisson solution does.],
+) <fig:mvc-mixed>
 
 == Seamless cloning in video <sec:video>
 
@@ -1167,14 +1241,34 @@ in @tab:quality.
 
 #figure(
   panels(
-    panel("figures/video/wall_0.jpg", [frame 1]),
-    panel("figures/video/wall_1.jpg", [frame 37]),
-    panel("figures/video/wall_2.jpg", [frame 72]),
+    panel("figures/video/wall_0.jpg", [Poisson, frame 1]),
+    panel("figures/video/wall_1.jpg", [Poisson, frame 37]),
+    panel("figures/video/wall_2.jpg", [Poisson, frame 72]),
+    panel("figures/video/wall_mvc_0.jpg", [MVC, frame 1]),
+    panel("figures/video/wall_mvc_1.jpg", [MVC, frame 37]),
+    panel("figures/video/wall_mvc_2.jpg", [MVC, frame 72]),
     columns: 3,
   ),
   caption: [A still image mixed-cloned onto a wall filmed by a panning camera under a moving
-  light. The destination is tracked, so the handwriting stays attached to the bricks.],
+  light. The destination is tracked, so the handwriting stays attached to the bricks. Top:
+  Poisson mixed cloning with the temporal prior. Bottom: MVC with the two-band potential of
+  @sec:mvc and membrane averaging.],
 ) <fig:video-wall>
+
+#{
+  let r = json("data/video.json").wall_runs
+  let get(b, t) = r.find(x => x.blend == b and x.temporal == t)
+  [*Mixed cloning in video.* With the potential of @sec:mvc, MVC also handles the mixed
+  cloning of @fig:video-wall. Each frame's potential $g'$ takes the place of $g$, so
+  membrane averaging and the blind post-process apply to $f_t - g'_t$ unchanged. Mixed
+  cloning of the handwriting takes #num(get("mvc", "average").ms, d: 1) ms per frame with MVC
+  and membrane averaging, against #num(get("poisson", "regularized").ms, d: 1) ms with Poisson
+  and the temporal prior. The temporal warping errors are #num(get("mvc", "average").warp, d: 2)
+  and #num(get("poisson", "regularized").warp, d: 2), and #num(get("mvc", "none").warp, d: 2)
+  and #num(get("poisson", "none").warp, d: 2) frame by frame. Correction flicker and seam
+  error are not compared here, because for MVC they are measured against $g'$ rather than
+  $g$.]
+}
 
 *The video editor.* `python -m gui --video` (or the *Video editor* button of the image editor,
 @fig:gui-video) loads two clips or images. The user draws the selection on any source frame,

@@ -51,8 +51,14 @@ OPERATIONS: dict[str, Operation] = {op.key: op for op in [
         "Keeps, edge by edge, the stronger of the source and destination gradients. Use it for "
         "objects with holes, transparent objects or objects next to destination structure.",
         (Param("per_channel", "Choose per channel", "bool", True,
-               tooltip="Unchecked: choose by colour-vector magnitude (avoids hue shifts)"),),
-        gradient_guidance=False,
+               tooltip="Unchecked: choose by colour-vector magnitude (avoids hue shifts)"),
+         Param("sharpness", "MVC choice sharpness", "float", 2.0, 0.5, 8.0, 0.5, 1,
+               "MVC only: how hard the per-pixel choice between source and destination is"),
+         Param("sigma", "MVC choice smoothing", "float", 2.0, 0.0, 10.0, 0.5, 1,
+               "MVC only: Gaussian width (pixels) smoothing the per-pixel choice"),
+         Param("detail_sigma", "MVC detail scale", "float", 8.0, 0.0, 32.0, 1.0, 1,
+               "MVC only: scale (pixels) separating base colour from detail; "
+               "0 blends the raw images")),
     ),
     Operation(
         "monochrome", "Monochrome transfer", "Cloning", True, "§3, Fig. 5",
@@ -135,7 +141,10 @@ def run_operation(
             return lib.seamless_clone(source, target, source_mask, offset, **kw)
         if key == "mixed":
             return lib.mixed_clone(source, target, source_mask, offset,
-                                   per_channel=bool(p.get("per_channel", True)), **kw)
+                                   per_channel=bool(p.get("per_channel", True)),
+                                   sharpness=float(p.get("sharpness", 2.0)),
+                                   sigma=float(p.get("sigma", 2.0)),
+                                   detail_sigma=float(p.get("detail_sigma", 8.0)), **kw)
         if key == "monochrome":
             return lib.monochrome_transfer(source, target, source_mask, offset, **kw)
         if key == "blended":

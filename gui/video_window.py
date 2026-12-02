@@ -244,10 +244,22 @@ class VideoWindow(QMainWindow):
         self.solver_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.suppress_check = QCheckBox("Ignore outlier boundary points")
         self.suppress_check.toggled.connect(self._on_settings_changed)
+        # MVC mixed cloning clones a blend of source and destination (lib.guidance)
+        self.sharpness_spin = self._spin("float", 2.0, 0.5, 8.0, 0.5, 1)
+        self.sharpness_spin.setToolTip("How hard the per-pixel choice between source and "
+                                       "destination is")
+        self.choice_sigma_spin = self._spin("float", 2.0, 0.0, 10.0, 0.5, 1)
+        self.choice_sigma_spin.setToolTip("Gaussian width (pixels) smoothing the per-pixel choice")
+        self.detail_sigma_spin = self._spin("float", 8.0, 0.0, 32.0, 1.0, 1)
+        self.detail_sigma_spin.setToolTip("Scale (pixels) separating base colour from detail; "
+                                          "0 blends the raw images")
         form.addRow("Method", self.blend_combo)
         form.addRow("Mode", self.mode_combo)
         form.addRow("Solver", self.solver_combo)
         form.addRow("MVC", self.suppress_check)
+        form.addRow("Choice sharpness", self.sharpness_spin)
+        form.addRow("Choice smoothing", self.choice_sigma_spin)
+        form.addRow("Detail scale (px)", self.detail_sigma_spin)
         self.blend_form = form
         layout.addWidget(box)
 
@@ -406,6 +418,9 @@ class VideoWindow(QMainWindow):
             falloff=self.falloff_spin.value(), lam=self.lam_spin.value(),
             sweeps=self.sweeps_spin.value(), blind_weight=self.blind_spin.value(),
             blind_margin=self.margin_spin.value(), suppress=self.suppress_check.isChecked(),
+            mixed_sharpness=self.sharpness_spin.value(),
+            mixed_sigma=self.choice_sigma_spin.value(),
+            mixed_detail_sigma=self.detail_sigma_spin.value(),
             metrics=self.metrics_check.isChecked())
 
     def _set_tool(self, key: str) -> None:
@@ -588,6 +603,9 @@ class VideoWindow(QMainWindow):
         temporal = self.temporal_combo.currentData()
         self.blend_form.setRowVisible(self.solver_combo, blend == "poisson")
         self.blend_form.setRowVisible(self.suppress_check, blend == "mvc")
+        mvc_mixed = blend == "mvc" and self.mode_combo.currentData() == "mixed"
+        for w in (self.sharpness_spin, self.choice_sigma_spin, self.detail_sigma_spin):
+            self.blend_form.setRowVisible(w, mvc_mixed)
         rows = {
             "average": (self.history_spin, self.decay_spin, self.falloff_spin),
             "regularized": (self.lam_spin,),

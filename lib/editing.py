@@ -221,7 +221,8 @@ def guided_interpolation(
 MVC_NEEDS_GRADIENT = (
     "mean-value coordinates only apply when the guidance is the gradient of an image "
     "(seamless cloning, monochrome transfer, averaged gradients, colour change, "
-    "decolourisation, tiling); use a Poisson solver for this operation"
+    "decolourisation, tiling) or, approximately, for mixed cloning; use a Poisson "
+    "solver for this operation"
 )
 
 
@@ -292,10 +293,13 @@ def _clone(
                 g = gray3(g)[..., : f_star.shape[2]]
         if monochrome:
             g = gray3(g)
+    pot = None
+    if potential is not None:
+        with timer.stage("guidance"):  # the potential stands in for the guidance field
+            pot = potential(f_star, g)
     values, info, _ = guided_interpolation(
         f_star, omega, lambda _d: make_field(f_star, g),
-        solver=solver, solver_options=solver_options, x0=g, timer=timer,
-        source=None if potential is None else potential(f_star, g),
+        solver=solver, solver_options=solver_options, x0=g, timer=timer, source=pot,
     )
     return _finish(target, roi, omega, values, info, timer)
 
@@ -339,12 +343,28 @@ def mixed_clone(
     monochrome: bool = False,
     solver: str = "direct",
     solver_options: dict[str, Any] | None = None,
+    sharpness: float = 2.0,
+    sigma: float = 2.0,
+    detail_sigma: float = 8.0,
 ) -> EditResult:
-    """Mixed seamless cloning: keep the stronger of ``∇f*`` and ``∇g`` (eq. 12-13)."""
+    """Mixed seamless cloning: keep the stronger of ``∇f*`` and ``∇g`` (eq. 12-13).
+
+    The mixed field is not a gradient, so with the MVC solvers (``"mvc"``,
+    ``"mvc-exact"``) an approximation is cloned instead: the soft blend
+    ``alpha g + (1 - alpha) f*``, done separately for base colour and detail
+    (:func:`lib.guidance.mixed_potential`).  ``sharpness`` and ``sigma`` set how
+    hard and how smooth the per-pixel choice is, ``detail_sigma`` where base
+    colour ends and detail begins.  The Poisson solvers ignore these three.
+    """
+    potential = None
+    if solver in mvc.MVC_SOLVERS:
+        def potential(f, g):
+            return gd.mixed_potential(f, g, per_channel, sharpness, sigma, detail_sigma)
     return _clone(
         source, target, mask, offset,
         lambda f, g: gd.mixed_gradients(f, g, per_channel=per_channel),
         monochrome=monochrome, solver=solver, solver_options=solver_options,
+        potential=potential,
     )
 
 

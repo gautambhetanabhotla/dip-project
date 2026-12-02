@@ -119,9 +119,50 @@ def test_mvc_rejects_non_gradient_guidance(rng):
     img = rng.uniform(0, 255, (40, 40, 3))
     mask = blob_mask((40, 40), (20, 20), (10, 10))
     with pytest.raises(ValueError, match="gradient"):
-        lib.mixed_clone(img, img, mask, solver="mvc")
-    with pytest.raises(ValueError, match="gradient"):
         lib.texture_flatten(img, mask, solver="mvc")
+
+
+def test_mvc_mixed_clone_of_identical_images_is_identity(rng):
+    img = rng.uniform(0, 255, (40, 40, 3))
+    mask = blob_mask((40, 40), (20, 20), (10, 10))
+    out = lib.mixed_clone(img, img, mask, solver="mvc")
+    np.testing.assert_allclose(out.image, img, atol=1e-6)
+
+
+def test_mvc_mixed_clone_keeps_destination_texture(rng):
+    """A flat source with one stroke: the stroke is cloned, the texture shows through."""
+    h, w = 64, 64
+    ys, xs = np.mgrid[:h, :w]
+    texture = 128 + 60 * np.sin(xs * 1.3)[..., None] * np.ones(3)
+    source = np.full((h, w, 3), 200.0)
+    source[30:34, 12:52] = 20.0  # dark stroke
+    mask = blob_mask((h, w), (32, 32), (22, 26))
+    for per_channel in (True, False):
+        mixed = lib.mixed_clone(source, texture, mask, solver="mvc", per_channel=per_channel)
+        plain = lib.seamless_clone(source, texture, mask, solver="mvc").values
+        roi = mixed.roi
+        dest = texture[roi]
+        flat = (slice(12, 18), slice(14, 38))  # ROI rows/cols away from the stroke
+
+        def detail(img):
+            """Mean absolute horizontal difference: the high-frequency content."""
+            return np.abs(np.diff(img[flat], axis=1)).mean()
+
+        assert detail(mixed.values) > 0.8 * detail(dest)
+        assert detail(plain) < 0.2 * detail(dest)
+        # the stroke stays clearly darker than the rows just above it
+        stroke = mixed.values[31 - roi[0].start:33 - roi[0].start, 14:38]
+        above = mixed.values[25 - roi[0].start:27 - roi[0].start, 14:38]
+        assert stroke.mean() < above.mean() - 60
+
+
+def test_mixed_weight_prefers_the_stronger_gradient(rng):
+    from lib import guidance as gd
+    flat = np.full((32, 32, 3), 100.0)
+    busy = rng.uniform(0, 255, (32, 32, 3))
+    assert gd.mixed_weight(flat, busy).min() > 0.9
+    assert gd.mixed_weight(busy, flat).max() < 0.1
+    assert gd.mixed_weight(busy, flat, per_channel=False).shape == (32, 32, 1)
 
 
 @pytest.mark.parametrize("op", ["monochrome", "blended", "color", "decolorize", "tile", "membrane"])
