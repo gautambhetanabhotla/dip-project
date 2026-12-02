@@ -293,6 +293,7 @@ differences. This identity lets us assemble $bold(b)$ for a whole image with arr
     [Monochrome transfer], [$g_p - g_q$ with $g$ the luminance of the source], [Fig. 5],
     [Averaged gradients], [$w (g_p - g_q) + (1 - w)(f^*_p - f^*_q)$], [Fig. 6c],
     [Mixed cloning], [$f^*_p - f^*_q$ if $|f^*_p - f^*_q| > |g_p - g_q|$, else $g_p - g_q$], [eq. 12-13],
+    [Soft mixed cloning], [$w_(p q)(g_p - g_q) + (1 - w_(p q))(f^*_p - f^*_q)$, $w_(p q)$ from @eq:soft-weight], [ours],
     [Texture flattening], [$f^*_p - f^*_q$ if an edge lies between $p$ and $q$, else 0], [eq. 14-15],
     [Illumination change], [$alpha^beta |nabla f^*|^(-beta) (f^*_p - f^*_q)$ on $log f^*$], [eq. 16],
     [Colour change], [$g_p - g_q$ with $g = f^* dot.op (k_R, k_G, k_B)$], [Fig. 11],
@@ -474,6 +475,72 @@ another bleeds into it with seamless cloning, while mixed gradients preserve the
   erases the top of the launch tower inside $Omega$; mixed gradients keep it because its
   edges are stronger than the dark background of the galaxy.],
 ) <fig:tower>
+
+*Soft mixing.* The hard choice of eq. 13 switches abruptly from one image to the other when
+the two differences have similar magnitudes, so neighbouring edges can take their gradients
+from different images. As an extension we replace the choice by a weighted combination,
+$ v_(p q) = w_(p q)(g_p - g_q) + (1 - w_(p q))(f^*_p - f^*_q), quad
+  w_(p q) = (|g_p - g_q|^k) / (|g_p - g_q|^k + |f^*_p - f^*_q|^k). $ <eq:soft-weight>
+For $k = 1$ the weights are proportional to the magnitudes. $k = 0$ gives the averaged
+gradients of @fig:wall, and $k -> infinity$ gives the hard choice back. Like the hard
+choice, the field is not a gradient, and the least-squares formulation solves it unchanged.
+Only the right-hand side differs, so the cost is that of mixed cloning plus a few
+milliseconds to compute the weights.
+
+#{
+  let rows = json("data/soft_mixing.json")
+  let wall = rows.find(r => r.key == "wall_writing")
+  let tower = rows.find(r => r.key == "galaxy_tower")
+  let keep(r, n) = num(r.variants.at(n).detail / r.variants.hard.detail * 100, d: 0) + "%"
+  [@tab:soft-mixing measures the effect. Only #num(wall.close_calls * 100, d: 0)% (wall)
+  and #num(tower.close_calls * 100, d: 0)% (galaxy) of the strong edges in $Omega$ are close
+  calls, with magnitudes within a factor of two, so the soft results stay near the hard ones
+  (RMS #num(wall.variants.k1.rms, d: 1) and #num(tower.variants.k1.rms, d: 1) grey levels
+  for $k = 1$). They keep #keep(wall, "k1") and #keep(tower, "k1") of the detail, against
+  #keep(wall, "k0") and #keep(tower, "k0") for averaging: weighting by magnitude avoids the
+  wash-out that the paper attributes to linear mixing. The difference shows where the hard
+  choice is a close call (@fig:soft-zoom). Where an ink stroke crosses the mortar, the
+  stronger mortar edges win the hard choice and notch the stroke. The soft field keeps both,
+  so the stroke continues faintly over the mortar, and switching artefacts disappear. The
+  price is a little less contrast where both images have structure.]
+}
+
+#figure(
+  {
+    let rows = json("data/soft_mixing.json")
+    let wall = rows.find(r => r.key == "wall_writing")
+    let tower = rows.find(r => r.key == "galaxy_tower")
+    let names = (hard: [Hard choice (eq. 13)], k4: [Soft, $k = 4$], k2: [Soft, $k = 2$],
+      k1: [Soft, $k = 1$], k0: [Averaged, $k = 0$])
+    let cells = ()
+    for n in ("hard", "k4", "k2", "k1", "k0") {
+      let a = wall.variants.at(n)
+      let b = tower.variants.at(n)
+      cells += (names.at(n), num(a.rms, d: 2), num(a.detail, d: 2), num(a.ms, d: 0),
+        num(b.rms, d: 2), num(b.detail, d: 2), num(b.ms, d: 0))
+    }
+    datatable(
+      columns: (1fr, auto, auto, auto, auto, auto, auto),
+      align: (left,) + (right,) * 6,
+      header: ([Guidance], [Wall RMS], [Detail], [ms], [Galaxy RMS], [Detail], [ms]),
+      ..cells,
+    )
+  },
+  caption: [Hard and soft mixed cloning with the sparse direct solver on @fig:wall and
+  @fig:tower. RMS: difference to the hard choice inside $Omega$ (grey levels). Detail: mean
+  absolute Laplacian of the luminance inside $Omega$, a measure of the texture kept.],
+) <tab:soft-mixing>
+
+#figure(
+  panels(
+    panel("figures/wall/zoom_hard.png", [hard choice]),
+    panel("figures/wall/zoom_k1.png", [soft, $k = 1$]),
+    columns: 2,
+  ),
+  caption: [Detail of @fig:wall (enlarged four times) where the hard and the soft results
+  differ most. With the hard choice the mortar wins over the ink and notches the strokes;
+  the soft field lets the strokes continue over the mortar.],
+) <fig:soft-zoom>
 
 == Monochrome transfer
 
@@ -791,6 +858,9 @@ each one is appropriate:
   between the bricks in @fig:wall).
 - *Averaged gradients* never pick a winner and wash out both textures (@fig:wall, third panel),
   confirming the paper's argument for the non-linear mixing.
+- *Soft mixed cloning* (@eq:soft-weight) sits between the two: weighting by magnitude keeps
+  almost all of the detail of the hard choice but removes its switching artefacts
+  (@tab:soft-mixing, @fig:soft-zoom).
 - *Monochrome transfer* imports structure but no colour (@fig:monochrome).
 
 The cost of all modes is identical: they share $A$ and differ only in the right-hand side
@@ -1015,7 +1085,9 @@ $ g' = alpha g + (1 - alpha) f^*, quad
   alpha = m_g^k / (m_g^k + m_(f^*)^k), $
 where $m_g$ and $m_(f^*)$ are the gradient magnitudes of the source and destination averaged
 by a Gaussian ($sigma = 2$ px), $k = 2$, and $alpha$ is smoothed again so that it adds no edges
-of its own. As $k -> infinity$ the choice becomes the hard rule of the paper's eq. 13. But
+of its own. This is the weight of soft mixing (@eq:soft-weight), computed per pixel from
+smoothed magnitudes rather than per edge, and as $k -> infinity$ it becomes the hard rule of
+the paper's eq. 13. But
 $ nabla g' = alpha nabla g + (1 - alpha) nabla f^* + (g - f^*) nabla alpha, $
 and the last term is large wherever the two images differ in base colour: in
 @fig:mvc-mixed the white of the paper leaks onto the bricks wherever $alpha > 0$, and the
@@ -1257,23 +1329,72 @@ in @tab:quality.
 
 #{
   let r = json("data/video.json").wall_runs
-  let get(b, t) = r.find(x => x.blend == b and x.temporal == t)
-  [*Mixed cloning in video.* With the potential of @sec:mvc, MVC also handles the mixed
-  cloning of @fig:video-wall. Each frame's potential $g'$ takes the place of $g$, so
-  membrane averaging and the blind post-process apply to $f_t - g'_t$ unchanged. Mixed
-  cloning of the handwriting takes #num(get("mvc", "average").ms, d: 1) ms per frame with MVC
-  and membrane averaging, against #num(get("poisson", "regularized").ms, d: 1) ms with Poisson
-  and the temporal prior. The temporal warping errors are #num(get("mvc", "average").warp, d: 2)
-  and #num(get("poisson", "regularized").warp, d: 2), and #num(get("mvc", "none").warp, d: 2)
-  and #num(get("poisson", "none").warp, d: 2) frame by frame. Correction flicker and seam
-  error are not compared here, because for MVC they are measured against $g'$ rather than
-  $g$.]
+  let get(b, t, soft) = r.find(x => x.blend == b and x.temporal == t and x.soft == soft)
+  let hn = get("poisson", "none", false)
+  let sn = get("poisson", "none", true)
+  let hr = get("poisson", "regularized", false)
+  let sr = get("poisson", "regularized", true)
+  let less(a, b, key) = num((1 - b.at(key) / a.at(key)) * 100, d: 0) + "%"
+  [*Mixed cloning in video.* @tab:video-wall compares the ways of mixed-cloning the
+  handwriting of @fig:video-wall. *Soft mixing* (@eq:soft-weight) improves every temporal
+  measure of Poisson mixed cloning. Frame by frame it lowers the correction flicker by
+  #less(hn, sn, "flicker") and the warping error by #less(hn, sn, "warp"), and with the
+  temporal prior by #less(hr, sr, "flicker") and #less(hr, sr, "warp"). The seam error also
+  drops slightly. The reason is that the hard choice is unstable over time. As the light
+  moves across the wall, edges where the ink and the mortar have similar strength flip from
+  one image to the other between frames, which changes the correction abruptly. The soft
+  weights follow the magnitudes continuously (@fig:video-soft-zoom). The cost is about
+  #num(sr.ms - hr.ms, d: 0) ms per frame for computing the weights. With the potential of
+  @sec:mvc, *MVC* also handles mixed cloning. Each frame's potential $g'_t$ takes the place
+  of $g_t$, so membrane averaging and the blind post-process apply to $f_t - g'_t$
+  unchanged. Its warping error is close to Poisson's, but its flicker and seam error are
+  measured against $g'_t$ rather than $g_t$, so they cannot be compared with the Poisson
+  rows.]
 }
+
+#figure(
+  {
+    let names = (poisson: "Poisson", mvc: "MVC")
+    let temporal = ("none": "frame by frame", average: "membrane averaging",
+      regularized: "temporal prior")
+    let rows = ()
+    for x in json("data/video.json").wall_runs {
+      let mixing = if x.blend == "mvc" { [potential $g'$] } else if x.soft { [soft, $k = 1$] } else { [hard] }
+      let comparable = x.blend == "poisson"
+      rows += (names.at(x.blend), mixing, temporal.at(x.temporal), num(x.ms, d: 1),
+        if comparable { num(x.flicker, d: 2) } else { [—] }, num(x.warp, d: 2),
+        if comparable { num(x.seam, d: 2) } else { [—] })
+    }
+    datatable(
+      columns: (auto, auto, 1fr, auto, auto, auto, auto),
+      align: (left, left, left, right, right, right, right),
+      header: ([Blending], [Mixing], [Temporal strategy], [ms / \ frame], [Flicker],
+        [Warping \ error], [Seam \ error]),
+      ..rows,
+    )
+  },
+  caption: [Mixed cloning of the handwriting onto the panning wall of @fig:video-wall
+  (#json("data/video.json").frames frames). Measures as in @tab:video. Flicker and seam error
+  are omitted for MVC, whose correction is relative to the potential $g'$.],
+) <tab:video-wall>
+
+#figure(
+  panels(
+    panel("figures/video/wall_zoom_hard.png", [hard choice]),
+    panel("figures/video/wall_zoom_soft.png", [soft, $k = 1$]),
+    columns: 2,
+  ),
+  caption: [Frame #(calc.floor(json("data/video.json").frames / 2) + 1) of the wall video
+  (Poisson with the temporal prior, enlarged four times) where hard and soft mixing differ
+  most. As in @fig:soft-zoom, the hard choice notches the strokes where they cross the
+  mortar.],
+) <fig:video-soft-zoom>
 
 *The video editor.* `python -m gui --video` (or the *Video editor* button of the image editor,
 @fig:gui-video) loads two clips or images. The user draws the selection on any source frame,
 drags the patch on the destination, chooses the tracker, the placement, the blending method
-with its solver, and the temporal strategy with its parameters, and processes the clip in the
+with its solver (and, for mixed cloning, hard or soft mixing), and the temporal strategy with
+its parameters, and processes the clip in the
 background with a progress bar and cancellation. While editing, the current frame is
 previewed live with the cached factorisation or coordinates. The result can be played and
 compared with the destination and with cut and paste, and the statistics panel reports the

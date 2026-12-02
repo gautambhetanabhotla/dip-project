@@ -199,6 +199,67 @@ def fig_mixing(scenes) -> None:
     save("tower/mixed.jpg", lib.mixed_clone(src, dst, mask, off).image, box)
 
 
+#: soft mixed cloning: (label, keyword arguments of lib.mixed_clone); k = 0 is the average
+SOFT_VARIANTS = [("hard", {}), ("k4", {"soft": True, "soft_sharpness": 4.0}),
+                 ("k2", {"soft": True, "soft_sharpness": 2.0}),
+                 ("k1", {"soft": True, "soft_sharpness": 1.0}),
+                 ("k0", {"soft": True, "soft_sharpness": 0.0})]
+
+
+def _detail(image: np.ndarray, mask: np.ndarray) -> float:
+    """Mean ``|Laplacian|`` of the luminance inside ``mask``: how much texture is kept."""
+    lum = lib.luminance(lib.image.as_float(image))
+    return float(np.abs(cv2.Laplacian(lum, cv2.CV_64F))[mask].mean())
+
+
+def soft_mixing(scenes) -> list[dict]:
+    """Hard (eq. 13) against magnitude-weighted mixed gradients, with Poisson solves.
+
+    For each mixing scene: RMS to the hard choice inside Ω, the detail kept,
+    the share of edges whose two magnitudes are within a factor 2 (where the
+    hard choice is a close call), and the times.  Saves a 4x zoom of the
+    wall where the hard and the k = 1 results differ most.
+    """
+    rows = []
+    for key in ("wall_writing", "galaxy_tower"):
+        s = scenes[key]
+        d = s.load()
+        src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+        roi, g, omega = lib.align_source(src, mask, dst.shape, off)
+        f = lib.image.as_float(dst[roi])
+        df, dg = gradient(f), gradient(lib.image.as_float(g))
+        inner = omega[:, :-1] & omega[:, 1:]
+        ma, mb = np.abs(df.vx[inner]), np.abs(dg.vx[inner])
+        strong = np.maximum(ma, mb) > 2.0
+        close = strong & (np.maximum(ma, mb) < 2.0 * np.minimum(ma, mb))
+        full = placed_mask(s, d)
+        row = {"key": key, "title": s.title, "unknowns": int(omega.sum()),
+               "close_calls": float(close.sum() / max(strong.sum(), 1)), "variants": {}}
+        images = {}
+        for name, kw in SOFT_VARIANTS:
+            res, t = timed(lambda kw=kw: lib.mixed_clone(src, dst, mask, off, **kw))
+            images[name] = res.image
+            row["variants"][name] = {"ms": t * 1e3, "detail": _detail(res.image, full),
+                                     "guidance_ms": res.timings["guidance"] * 1e3}
+        hard = lib.image.as_float(images["hard"])
+        for name, img in images.items():
+            diff = lib.image.as_float(img) - hard
+            row["variants"][name]["rms"] = float(np.sqrt(np.mean(diff[full] ** 2)))
+        if key == "wall_writing":
+            diff = np.abs(lib.image.as_float(images["k1"]) - hard).sum(axis=-1)
+            y, x = np.unravel_index(np.argmax(cv2.blur(diff, (40, 40))), diff.shape)
+            y = int(np.clip(y, 25, dst.shape[0] - 25))
+            x = int(np.clip(x, 40, dst.shape[1] - 40))
+            for name in ("hard", "k1"):
+                crop = lib.to_uint8(images[name])[y - 25:y + 25, x - 40:x + 40]
+                save(f"wall/zoom_{name}.png", np.kron(crop, np.ones((4, 4, 1), np.uint8)))
+        rows.append(row)
+        v = row["variants"]
+        print(f"  soft mixing {key:13s} close calls {row['close_calls']:.0%}  " + "  ".join(
+            f"{n}: rms {v[n]['rms']:.2f} detail {v[n]['detail']:.2f}" for n, _ in SOFT_VARIANTS))
+    return rows
+
+
 def fig_monochrome(scenes) -> dict:
     """Colour vs monochrome transfer; the chroma shift is the mean CIELAB
     distance in (a*, b*) between the result and the destination inside Ω."""
@@ -349,6 +410,7 @@ def main() -> None:
     tables += fig_concealment(scenes)
     write_json("cloning_quality.json", tables)
     fig_mixing(scenes)
+    write_json("soft_mixing.json", soft_mixing(scenes))
     mono = fig_monochrome(scenes)
     info = fig_selection_editing(scenes)
     fig_limitation(scenes)

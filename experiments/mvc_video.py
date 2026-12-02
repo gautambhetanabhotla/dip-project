@@ -271,7 +271,10 @@ RUNS = [("poisson", "none"), ("poisson", "average"), ("poisson", "regularized"),
 
 
 #: mixed cloning of the handwriting onto the panning wall: Poisson (the preset) against MVC
-WALL_RUNS = [("poisson", "none"), ("poisson", "regularized"), ("mvc", "none"), ("mvc", "average")]
+#: (blend, temporal strategy, soft mixing); soft mixing applies to the Poisson solve only
+WALL_RUNS = [("poisson", "none", False), ("poisson", "none", True),
+             ("poisson", "regularized", False), ("poisson", "regularized", True),
+             ("mvc", "none", False), ("mvc", "average", False)]
 
 
 def video_runs() -> dict:
@@ -316,23 +319,38 @@ def video_runs() -> dict:
     ttrk = tracking.track(wall.frames, region, method="klt")
     woffs = tracking.placement_offsets(strk, q["offset"], "target", ttrk)
     wall_rows, wall_out = [], {}
-    for blend, temporal in WALL_RUNS:
-        settings = VideoSettings(blend=blend, mode="mixed", temporal=temporal)
-        timing = composite_video(still, wall, strk, woffs,
-                                 VideoSettings(blend=blend, mode="mixed", temporal=temporal,
-                                               metrics=False))
-        res = composite_video(still, wall, strk, woffs, settings)
+    for blend, temporal, soft in WALL_RUNS:
+        def settings(metrics, blend=blend, temporal=temporal, soft=soft):
+            return VideoSettings(blend=blend, mode="mixed", temporal=temporal,
+                                 mixed_soft=soft, metrics=metrics)
+
+        timing = composite_video(still, wall, strk, woffs, settings(False))
+        res = composite_video(still, wall, strk, woffs, settings(True))
         st = res.stats
-        wall_rows.append({"blend": blend, "temporal": temporal,
-                          "ms": timing.stats["ms_per_frame"], "warp": st["warp_error"]})
-        wall_out[(blend, temporal)] = res
-        print(f"  wall {blend:8s} {temporal:12s} {wall_rows[-1]['ms']:6.1f} ms  "
-              f"warp {st['warp_error']:.2f}")
-    wres = wall_out[("poisson", "regularized")]
-    mres = wall_out[("mvc", "average")]
+        wall_rows.append({"blend": blend, "temporal": temporal, "soft": soft,
+                          "ms": timing.stats["ms_per_frame"], "warp": st["warp_error"],
+                          "flicker": st["flicker"], "seam": st["seam"]})
+        wall_out[(blend, temporal, soft)] = res
+        print(f"  wall {blend:8s} {temporal:12s} {'soft' if soft else 'hard'} "
+              f"{wall_rows[-1]['ms']:6.1f} ms  flicker {st['flicker']:.2f}  "
+              f"warp {st['warp_error']:.2f}  seam {st['seam']:.2f}")
+    wres = wall_out[("poisson", "regularized", False)]
+    sres = wall_out[("poisson", "regularized", True)]
+    mres = wall_out[("mvc", "average", False)]
     for i, t in enumerate((0, FRAMES // 2, FRAMES - 1)):
         save(f"video/wall_{i}.jpg", wres.frames[t])
         save(f"video/wall_mvc_{i}.jpg", mres.frames[t])
+    # where hard and soft mixing differ most on the middle frame, enlarged four times
+    mid = FRAMES // 2
+    diff = np.abs(wres.frames[mid].astype(float) - sres.frames[mid]).sum(axis=-1)
+    y, x = np.unravel_index(np.argmax(cv2.blur(diff, (40, 40))), diff.shape)
+    y = int(np.clip(y, 25, diff.shape[0] - 25))
+    x = int(np.clip(x, 40, diff.shape[1] - 40))
+    for name, res in (("hard", wres), ("soft", sres)):
+        crop = res.frames[mid][y - 25:y + 25, x - 40:x + 40]
+        big = np.kron(crop, np.ones((4, 4, 1), np.uint8))
+        path = FIG / "video" / f"wall_zoom_{name}.png"
+        cv2.imwrite(str(path), cv2.cvtColor(big, cv2.COLOR_RGB2BGR))
     return {"runs": rows, "series": series, "wall": wres.stats | {"series": None},
             "wall_runs": wall_rows,
             "times": times, "frames": FRAMES, "unknowns": rows[0]["unknowns"]}
