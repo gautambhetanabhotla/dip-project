@@ -61,6 +61,59 @@ def test_scale_changes_the_number_of_unknowns(window):
     assert n2 < 0.4 * n1
 
 
+def _patch_centre(window):
+    patch = window.target_canvas.patch
+    return patch.mapToScene(patch.boundingRect().center())
+
+
+def test_resize_patch_keeps_its_centre(window):
+    window.load_preset("galaxy_sky")
+    n1 = window.run_sync().n_unknowns
+    c1 = _patch_centre(window)
+    window.scale_source_by(1.5)  # e.g. the + shortcut or Ctrl+wheel
+    assert window.params()["scale"] == pytest.approx(1.5)
+    c2 = _patch_centre(window)
+    assert abs(c2.x() - c1.x()) <= 1.5 and abs(c2.y() - c1.y()) <= 1.5
+    n2 = window.run_sync().n_unknowns
+    assert 1.8 < n2 / n1 < 2.7  # area grows like scale²
+    window.act_reset_scale.trigger()
+    assert window.params()["scale"] == pytest.approx(1.0)
+    window.set_source_scale(100.0)  # clamped to the parameter's range
+    assert window.params()["scale"] == pytest.approx(4.0)
+    window.act_shrink.trigger()
+    assert window.params()["scale"] == pytest.approx(4.0 / 1.1, abs=0.01)
+
+
+def test_drag_corner_handle_resizes_patch(window):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    window.show()
+    window.load_preset("galaxy_sky")
+    canvas = window.target_canvas
+    canvas.fit()
+    patch = canvas.patch
+    centre = _patch_centre(window)
+    handle = patch.handles()[3]  # bottom-right
+    start = canvas.mapFromScene(patch.mapToScene(handle.center()))
+    c = canvas.mapFromScene(centre)
+    # drag the corner halfway towards the centre: half the size
+    end = QPoint((start.x() + c.x()) // 2, (start.y() + c.y()) // 2)
+    vp = canvas.viewport()
+    QTest.mousePress(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    QTest.mouseMove(vp, end)
+    QTest.mouseRelease(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+    assert window.params()["scale"] == pytest.approx(0.5, abs=0.06)
+    moved = _patch_centre(window)
+    assert abs(moved.x() - centre.x()) <= 2 and abs(moved.y() - centre.y()) <= 2
+
+
+def test_resize_is_ignored_without_a_patch(window):
+    window.op_combo.setCurrentIndex(window.op_combo.findData("flatten"))
+    window.scale_source_by(2.0)  # no source scale for selection-editing tools: no error
+    assert "scale" not in window.params()
+
+
 def test_run_operation_matches_library(rng=np.random.default_rng(0)):
     img = rng.uniform(0, 255, (40, 40, 3)).astype(np.uint8)
     mask = np.zeros((40, 40), bool)
