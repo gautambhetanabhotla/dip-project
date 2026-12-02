@@ -21,7 +21,7 @@ from lib.guidance import gradient
 from lib.masks import draw_outline
 from lib.metrics import band_energy, composite_field, guidance_energy, laplacian_residual, psnr
 
-from .scenes import ROOT, load_scenes, write_presets
+from .scenes import ROOT, SAMPLES, load_scenes, write_presets
 
 FIGURES = ROOT / "report" / "figures"
 DATA = ROOT / "report" / "data"
@@ -260,6 +260,24 @@ def soft_mixing(scenes) -> list[dict]:
     return rows
 
 
+def fig_glass(scenes) -> None:
+    """A transparent object: the glass of water on gravel, and on two other textures."""
+    s = scenes["glass_gravel"]
+    d = s.load()
+    src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+    save("glass/source.jpg", draw_outline(src, mask, OUTLINE, 2), (340, 620, 220, 480))
+    box = (170, 430, 136, 376)
+    save("glass/naive.jpg", lib.naive_paste(src, dst, mask, off), box)
+    save("glass/seamless.jpg", lib.seamless_clone(src, dst, mask, off).image, box)
+    save("glass/mixed.jpg", lib.mixed_clone(src, dst, mask, off).image, box)
+    save("glass/soft.jpg", lib.mixed_clone(src, dst, mask, off, soft=True).image, box)
+    save("glass/mvc.jpg", lib.mixed_clone(src, dst, mask, off, solver="mvc").image, box)
+    for name in ("brick", "grass"):
+        other = lib.load_image(SAMPLES / f"{name}.png")
+        save(f"glass/soft_{name}.jpg",
+             lib.mixed_clone(src, other, mask, off, soft=True).image, box)
+
+
 def fig_monochrome(scenes) -> dict:
     """Colour vs monochrome transfer; the chroma shift is the mean CIELAB
     distance in (a*, b*) between the result and the destination inside Ω."""
@@ -411,6 +429,7 @@ def main() -> None:
     write_json("cloning_quality.json", tables)
     fig_mixing(scenes)
     write_json("soft_mixing.json", soft_mixing(scenes))
+    fig_glass(scenes)
     mono = fig_monochrome(scenes)
     info = fig_selection_editing(scenes)
     fig_limitation(scenes)

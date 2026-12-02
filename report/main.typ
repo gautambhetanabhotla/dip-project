@@ -403,7 +403,8 @@ of the editor uses it whenever $Omega$ is such a rectangle.
 = The editing tools <sec:tools>
 
 This section describes each tool of the paper together with our results. All inputs are freely
-licensed images bundled with scikit-image (see _Data and reproducibility_); the grey brick wall and handwriting were
+licensed images bundled with scikit-image, plus one CC0 photograph of a glass of water (see
+_Data and reproducibility_); the grey brick wall and handwriting were
 tinted to obtain the colour images of the paper's Fig. 6. The selections are loose — a lasso,
 an ellipse or a rectangle — as the method intends.
 
@@ -542,6 +543,43 @@ milliseconds to compute the weights.
   the soft field lets the strokes continue over the mortar.],
 ) <fig:soft-zoom>
 
+*Transparent objects.* The paper names transparent objects as a use of mixed cloning, and a
+glass of water is a demanding case: most of what one sees *through* a glass is the background
+behind it, and only the rim, the flutes and the highlights belong to the glass. In
+@fig:glass a glass is taken from a café photograph, selected with a loose lasso, and placed
+on gravel. Cut and paste and seamless cloning both carry the blurred café inside the glass
+along, so the glass looks like a sticker. All three mixed variants instead let the stones
+show through the glass, where the café background is blurred and weak, while the glass's
+edges are strong enough to survive. Soft mixing draws the flutes more continuously across
+the stones than the hard choice. MVC with the two-band potential of @sec:mvc gives the same
+see-through effect with lower contrast. The example also shows the limits of gradient
+mixing. First, the warm band around the top of the glass is café light refracted by the
+water. It has strong edges, so every mixed method keeps it, although a real glass would
+refract the gravel instead. Second, the effect depends on the destination: on the brick
+wall the regular mortar lines cross the glass cleanly, but grass has stronger gradients than
+most of the glass, and the glass almost disappears. Third, nothing ties the glass to the
+surface, since no shadow or contact is synthesised. A photograph against a plain backdrop,
+such as a green screen, would avoid the first problem, because a flat backdrop has almost no
+gradients to carry along.
+
+#figure(
+  panels(
+    panel("figures/glass/source.jpg", [source and selection]),
+    panel("figures/glass/naive.jpg", [cut and paste]),
+    panel("figures/glass/seamless.jpg", [seamless cloning]),
+    panel("figures/glass/mixed.jpg", [mixed, hard choice]),
+    panel("figures/glass/soft.jpg", [mixed, soft ($k = 1$)]),
+    panel("figures/glass/mvc.jpg", [MVC, two-band potential]),
+    panel("figures/glass/soft_brick.jpg", [soft, on bricks]),
+    panel("figures/glass/soft_grass.jpg", [soft, on grass]),
+    columns: 4,
+  ),
+  caption: [A glass of water from a café photograph cloned onto gravel (first six panels) and,
+  with soft mixing, onto a brick wall and grass. With mixed gradients the gravel shows
+  through the glass while its rim, flutes and highlights are kept. The refracted café light
+  (the warm band) comes along, and on grass the destination dominates.],
+) <fig:glass>
+
 == Monochrome transfer
 
 Seamless cloning retains the full content of the source up to the smooth correction,
@@ -664,75 +702,6 @@ three times in each direction.
 
 = Software implementation <sec:software>
 
-== Architecture
-
-The project consists of a library, a GUI, experiment scripts and tests:
-
-#figure(
-  datatable(
-    columns: (auto, 1fr),
-    align: (left, left),
-    header: ([Module], [Responsibility]),
-    [`lib/domain.py`], [discrete domain: $Omega$, $partial Omega$, numbering of the unknowns, cache key],
-    [`lib/guidance.py`], [edge-sampled guidance fields of @tab:guidance, divergence],
-    [`lib/system.py`], [assembly of $A$ and $bold(b)$ (@eq:linear), fully vectorised],
-    [`lib/solvers.py`], [sparse LU, Jacobi, red-black SOR, CG, multigrid, MG-CG, DST; factorisation cache],
-    [`lib/editing.py`], [the tools of @sec:tools, source alignment, per-stage timing],
-    [`lib/baselines.py`], [cut-and-paste, feathering, OpenCV wrappers],
-    [`lib/metrics.py`], [energy of @eq:discrete-energy, band and Laplacian residuals],
-    [`lib/mvc.py`], [mean-value coordinates: boundary loops, adaptive mesh, hierarchical sampling (@sec:mvc)],
-    [`lib/video.py`, `lib/tracking.py`], [video clips; tracking the selection, placement (@sec:video)],
-    [`lib/video_editing.py`], [per-frame cloning, temporal coherence strategies, video measures],
-    [`gui/`], [PySide6 image and video editors: canvases, selection tools, worker threads, dialogs],
-    [`experiments/`], [scenes, figures, benchmarks and charts of this report],
-    [`tests/`], [128 pytest tests],
-  ),
-  caption: [Code organisation.],
-)
-
-Every operation runs the same pipeline, and a `StageTimer` records the wall time of each stage
-(@fig:pipeline). The functions return an `EditResult` with the image, the solution on the
-region of interest, the timings and the solver diagnostics:
-
-```python
-from lib import load_image, load_mask, seamless_clone
-
-src, dst = load_image("source.jpg"), load_image("destination.jpg")
-mask = load_mask("selection.png")                  # Ω in source coordinates
-res = seamless_clone(src, dst, mask, offset=(40, -25), solver="multigrid")
-print(res.n_unknowns, res.timings, res.solve_info.iterations)
-```
-
-#figure(
-  {
-    set text(size: 8.5pt)
-    let stage(t, d) = box(width: 2.35cm, height: 1.35cm, stroke: 0.8pt + rule, radius: 3pt,
-      inset: 5pt, align(center + horizon)[*#t* \ #text(fill: muted, d)])
-    let arrow = box(height: 1.35cm, align(horizon, text(size: 12pt, fill: muted)[→]))
-    stack(dir: ltr, spacing: 3pt,
-      stage("Prepare", [align source, crop ROI]), arrow,
-      stage("Domain", [$Omega$, $partial Omega$, indices]), arrow,
-      stage("Guidance", [field $bold(v)$]), arrow,
-      stage("Assemble", [$A$, $bold(b)$ of (12)]), arrow,
-      stage("Solve", [$A bold(f) = bold(b)$, 3 channels]), arrow,
-      stage("Compose", [write back, clip]))
-  },
-  caption: [The six timed stages of the pipeline.],
-) <fig:pipeline>
-
-== The photo editor
-
-The editor (`python -m gui`, @fig:gui) shows the source and the destination side by side.
-Selections are drawn with a lasso, rectangle, ellipse, brush or eraser (Shift adds, Alt
-subtracts). For cloning, the selection appears as a dashed patch on the destination that is
-dragged into place and can be rescaled. Every tool of the paper is available with its
-parameters, as is every solver. A worker thread computes results in the background with
-"latest request wins" semantics, so the interface stays responsive while the patch is dragged;
-since moving the patch does not change $A$, the cached factorisation turns each update into a
-pair of triangular solves. The panel reports the time spent in each stage. *Compare* shows the
-current edit computed by the baselines and by the other modes side by side, the tiling tool
-opens a preview of the repeated tile, and the *Examples* menu loads every scene of this report.
-
 #figure(
   image("figures/gui/clone.png", width: 100%),
   caption: [The editor during seamless cloning: the selected galaxy (left) is dragged as a
@@ -745,33 +714,6 @@ opens a preview of the repeated tile, and the *Examples* menu loads every scene 
   caption: [The comparison dialog for the edit of @fig:gui: baselines and Poisson
   modes with their run times.],
 ) <fig:gui-compare>
-
-== Verification
-
-The implementation is checked by 128 automated tests. Beyond routine checks, they verify
-properties that the theory predicts *exactly*:
-
-- the assembled matrix and right-hand side equal a literal, loop-based transcription of
-  @eq:linear on random masks, including masks that touch the image border;
-- $A$ is symmetric positive definite; the Galerkin coarse operators of the multigrid
-  hierarchy are SPD; the V-cycle preconditioner is symmetric;
-- every iterative solver converges to the direct solution on blobs, random fragmented masks
-  and masks touching the border, and the DST solver is exact on rectangles;
-- cloning a source that differs from the destination by an *affine* function returns the
-  destination exactly (the correction @eq:correction is harmonic, and affine functions are
-  harmonic), for every solver;
-- with $beta = 0$ the illumination change, with factors 1 the colour change, and with an
-  all-edges sieve the texture flattening are the identity; with an empty sieve, texture
-  flattening equals the membrane, whose discrete Laplacian vanishes;
-- the solution minimises @eq:discrete-energy (random perturbations increase it), pixels
-  outside $Omega$ are never modified, tiles are periodic, and the GUI loads and computes every
-  example;
-- mean-value coordinates form a partition of unity and reproduce affine data exactly, with
-  holes and several components; MVC cloning absorbs affine offsets like Poisson cloning;
-- the trackers recover known translations to within a fraction of a pixel, forwards and
-  backwards from a middle key frame; on a static scene every temporal strategy reproduces the
-  per-frame result, a zero temporal weight gives exactly per-frame cloning, and on a noisy
-  destination every strategy reduces the flicker by at least 20%.
 
 = Experimental evaluation <sec:evaluation>
 
@@ -868,7 +810,7 @@ The cost of all modes is identical: they share $A$ and differ only in the right-
 
 == Runtime analysis of each stage <sec:stages>
 
-@fig:stages breaks the run time of each tool into the six stages of @fig:pipeline, using the
+@fig:stages breaks the run time of each tool into the six stages, using the
 sparse direct solver on the scenes of @sec:tools. The
 solve dominates every operation (75-94% of the time). Assembly is the second largest stage;
 building the guidance field matters only for the illumination change (log transform and
@@ -1470,10 +1412,15 @@ at all and scale with the boundary length; in video, smoothing the correction al
 tracked motion reduces the flicker of per-frame cloning by about a quarter. The main limitations — colour shifts under large boundary mismatches
 and the relative nature of gradient-domain colour edits — are inherent to the formulation.
 
-#heading(numbering: none)[Data and reproducibility] <sec:data>
+#heading(numbering: none)[Data and code] <sec:data>
 
-All images come from the scikit-image data set and are public domain or CC0: the astronaut
+Apart from the glass of water, all images come from the scikit-image data set and are public
+domain or CC0: the astronaut
 and Hubble deep field (NASA), the rocket (SpaceX), the coffee cup and cat (CC0, R. Michetti and
-S. van der Walt), and the brick, grass and gravel textures (CC0).
+S. van der Walt), and the brick, grass and gravel textures (CC0). The glass of water of
+@fig:glass is "coffee-cup-water-glass" by Pixel.la Free Stock Photos (CC0, via Wikimedia
+Commons), reduced to a quarter of its size.
+
+Repository link: https://github.com/gautambhetanabhotla/dip-project
 
 #bibliography("refs.bib", title: "References", style: "ieee")

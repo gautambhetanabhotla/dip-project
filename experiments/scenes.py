@@ -144,6 +144,17 @@ def build_scenes() -> tuple[list[Scene], dict[str, np.ndarray]]:
                     "(Fig. 6): the paper's blank texture is dropped, the ink and the bricks stay.",
     ))
 
+    glass = _shape("glass_water.jpg")
+    masks["glass"] = polygon_mask(glass, [(256, 370), (439, 370), (437, 470), (418, 580),
+                                          (404, 590), (282, 590), (270, 580), (259, 470)])
+    scenes.append(Scene(
+        "glass_gravel", "A glass of water on gravel", "mixed",
+        target="gravel.png", source="glass_water.jpg", source_mask="masks/glass.png",
+        offset=(300 - 483, 256 - 348), params={"soft": True},
+        description="Soft mixed cloning of a transparent object: the gravel shows through the "
+                    "glass, while its rim, flutes and highlights are kept.",
+    ))
+
     cat = _shape("chelsea.png")
     masks["fur"] = ellipse_mask(cat, (230, 45), (55, 32))
     scenes.append(Scene(

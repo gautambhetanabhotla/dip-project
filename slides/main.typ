@@ -71,14 +71,15 @@
 
 // 2 ---------------------------------------------------------------------------
 #slide(title: "Guided interpolation")[
-  #cols(columns: (1.15fr, 1fr), gutter: 1.5em)[
+  #cols(columns: (1.45fr, 1fr), gutter: 1.2em)[
     Find $f$ on $Omega$ whose gradient is closest to a guidance field $bold(v)$:
-    #grayed[$ min_f integral.double_Omega |nabla f - bold(v)|^2 quad "s.t." quad
-      f|_(partial Omega) = f^*|_(partial Omega) $]
-    The Euler–Lagrange equation is a Poisson equation with Dirichlet conditions:
+    #grayed[$ min_f integral.double_Omega |nabla f - bold(v)|^2
+      quad "s.t." quad f|_(partial Omega) = f^*|_(partial Omega) $]
+    Its Euler–Lagrange equation is a Poisson equation with Dirichlet conditions:
     #grayed[$ Delta f = nabla dot bold(v) "over" Omega, quad
       f|_(partial Omega) = f^*|_(partial Omega) $]
   ][
+    #set text(size: 17pt)
     #framed(title: "Correction function")[
       With $bold(v) = nabla g$, write $f = g + tilde(f)$:
       $ Delta tilde(f) = 0, quad tilde(f)|_(partial Omega) = (f^* - g)|_(partial Omega) $
@@ -215,26 +216,95 @@
 
 // 9 ---------------------------------------------------------------------------
 #slide(title: "Extension: seamless cloning in video")[
-  #let get(b, t) = video.runs.find(x => x.blend == b and x.temporal == t)
-  #let base = get("poisson", "none")
-  #let red(t) = pct(1 - get("poisson", t).flicker / base.flicker)
-  #let wr = video.wall_runs
-  #let wget(t, s) = wr.find(x => x.blend == "poisson" and x.temporal == t and x.soft == s)
-  #let less(a, b, key) = pct(1 - b.at(key) / a.at(key))
-  #grid(columns: (1fr,) * 4, column-gutter: 6pt,
-    ..range(4).map(i => image(fig("video/result_" + str(i) + ".jpg"), width: 100%)),
-  )
-  #set text(size: 17pt)
-  - Track the selection (template / KLT / optical flow), clone each frame, then smooth the
-    *correction* along the tracked motion.
-  - Flicker of per-frame cloning reduced by #red("average") (membrane averaging),
-    #red("regularized") (temporal prior), #red("spatiotemporal") (space-time Poisson);
-    the seam stays exact.
-  - #stress[Soft mixing] is also more stable over time: #less(wget("none", false),
-    wget("none", true), "flicker") less flicker on the panning wall.
+  #let fr(name, i, label) = panel("video/" + name + "_" + str(i) + ".jpg", label)
+  #let last = video.times.last() + 1
+  #cols(columns: (1.15fr, 1fr), gutter: 1.2em)[
+    #panels(columns: 2,
+      fr("naive", 0, [cut and paste, frame 1]), fr("naive", 3, [frame #last]),
+      fr("result", 0, [Poisson + averaging, frame 1]), fr("result", 3, [frame #last]),
+    )
+  ][
+    #set text(size: 17pt)
+    + *Track* a loose key-frame selection through the source clip.
+    + *Clone* every frame into the destination ($f_t = g_t + c_t$).
+    + *Smooth* the corrections $c_t$ along the tracked motion.
+    #v(0.2em)
+    #set text(size: 14pt)
+    #stable(
+      columns: (auto, auto, auto),
+      align: (left, right, right),
+      header: ([Tracker], [ms], [Error (px)]),
+      ..video.tracking.map(x => (x.label.split(" (").first(), r(x.ms), r(x.mean, d: 2))).flatten(),
+    )
+    #note[#video.frames synthetic frames with known motion; zoom, fading light.]
+  ]
 ]
 
 // 10 --------------------------------------------------------------------------
+#slide(title: "Video: why cloning flickers, and four fixes")[
+  #let get(b, t) = video.runs.find(x => x.blend == b and x.temporal == t)
+  #let base = get("poisson", "none")
+  #let red(t) = pct(1 - get("poisson", t).flicker / base.flicker)
+  #cols(columns: (1fr, 1fr), gutter: 1.2em)[
+    #set text(size: 15pt)
+    $c_t$ depends only on the mismatch along $partial Omega_t$: noise, light and structure
+    crossing the boundary move the #stress[whole membrane] each frame.
+    - *Membrane averaging* (Farbman et al.): past membranes, warped and faded at
+      $partial Omega$.
+    - *Temporal prior* (causal): screened solve towards the warped previous correction, \
+      $(A + lambda I) bold(f) = bold(b) + lambda (bold(g) + W bold(c)_(t-1))$.
+    - *Space-time Poisson* (Wang et al., offline): 3D problem with motion-compensated
+      temporal edges.
+    - *Blind consistency* (Bonneel et al.): post-process for any method.
+  ][
+    #image(fig("video/flicker.svg"), width: 100%)
+    #set text(size: 14pt)
+    #let names = (("none", [frame by frame]), ("average", [averaging]),
+      ("regularized", [temporal prior]), ("spatiotemporal", [space-time]), ("blind", [blind]))
+    #stable(
+      columns: (1fr, auto, auto, auto, auto),
+      align: (left, right, right, right, right),
+      header: ([Poisson], [ms], [Flicker], [Warp], [Seam]),
+      ..names.map(((k, n)) => {
+        let x = get("poisson", k)
+        (n, r(x.ms), r(x.flicker, d: 2), r(x.warp, d: 2), r(x.seam, d: 2))
+      }).flatten(),
+    )
+  ]
+  #v(-0.4em)
+  #align(center, text(size: 17pt)[Flicker #stress[−#red("average") / −#red("regularized") /
+    −#red("spatiotemporal")] (averaging / prior / space-time); the seam is unchanged.])
+]
+
+// 11 --------------------------------------------------------------------------
+#slide(title: "Video: mixed cloning on a moving wall")[
+  #let wr = video.wall_runs
+  #let wget(t, s) = wr.find(x => x.blend == "poisson" and x.temporal == t and x.soft == s)
+  #let mget(t) = wr.find(x => x.blend == "mvc" and x.temporal == t)
+  #let less(a, b, key) = pct(1 - b.at(key) / a.at(key))
+  #let w(x) = r(x.warp)
+  #cols(columns: (1.2fr, 1fr), gutter: 1.2em)[
+    #panels(columns: 2,
+      panel("video/wall_1.jpg", [Poisson, frame 37]),
+      panel("video/wall_2.jpg", [Poisson, frame 72]),
+      panel("video/wall_mvc_1.jpg", [MVC, frame 37]),
+      panel("video/wall_mvc_2.jpg", [MVC, frame 72]),
+    )
+  ][
+    #set text(size: 15pt)
+    - Panning camera, moving light; the #stress[destination is tracked] so the ink stays on
+      the bricks.
+    - *Poisson* mixed cloning leaves dark smudges that grow as the light moves.
+      #stress[MVC] with the two-band potential stays clean.
+    - Warping error, frame by frame: MVC #w(mget("none")) vs Poisson #w(wget("none", false))
+      (hard) / #w(wget("none", true)) (soft). With smoothing, Poisson + prior reaches
+      #w(wget("regularized", true)) vs MVC + averaging #w(mget("average")).
+    - *Soft mixing* fixes edges that flip between frames:
+      #less(wget("none", false), wget("none", true), "flicker") less Poisson flicker.
+  ]
+]
+
+// 12 --------------------------------------------------------------------------
 #slide(title: "Limitations and conclusion")[
   #cols(columns: (1fr, 2.2fr), gutter: 1.2em)[
     #panels(
