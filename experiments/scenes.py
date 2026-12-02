@@ -144,6 +144,18 @@ def build_scenes() -> tuple[list[Scene], dict[str, np.ndarray]]:
                     "(Fig. 6): the paper's blank texture is dropped, the ink and the bricks stay.",
     ))
 
+    # the inputs of the paper's Fig. 6, extracted from the published PDF
+    ink = _shape("paper/fig6_ink.jpg")
+    masks["fig6_ink"] = rectangle_mask(ink, (8, 8), (340, 314))
+    scenes.append(Scene(
+        "paper_fig6", "Writing on a wall (the paper's Fig. 6)", "mixed",
+        target="paper/fig6_wall.jpg", source="paper/fig6_ink.jpg",
+        source_mask="masks/fig6_ink.png", offset=(25, 45),
+        description="The inputs of Fig. 6 of Pérez et al.: seamless cloning brings the "
+                    "white background's flat colour along, mixed cloning keeps the ink and "
+                    "the wall.",
+    ))
+
     glass = _shape("glass_water.jpg")
     masks["glass"] = polygon_mask(glass, [(256, 370), (439, 370), (437, 470), (418, 580),
                                           (404, 590), (282, 590), (270, 580), (259, 470)])

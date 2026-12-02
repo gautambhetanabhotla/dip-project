@@ -1,12 +1,15 @@
 # Build the report from scratch: derived samples -> figures/metrics -> benchmarks -> charts
-# -> GUI screenshots -> report/main.pdf.  Only the base images in samples/*.{png,jpg} and the
-# source code are inputs; everything else is generated and rebuilt when its inputs change.
+# -> GUI screenshots -> report/main.pdf, and slides/main.pdf, which reuses its figures.
+# Only the base images in samples/*.{png,jpg} and samples/paper/ and the source code are
+# inputs; everything else is generated and rebuilt when its inputs change.
 #
-#   make              build report/main.pdf (runs whatever is out of date)
+#   make              build report/main.pdf and slides/main.pdf (runs whatever is out of date)
+#   make pdf          build only the report
+#   make slides       build only the slides
 #   make test         run the test suite
 #   make samples      generate the demo inputs of the GUI (images and video clips)
 #   make rebench      force the benchmarks (e.g. after setting CHEIND_BENCH) and rebuild
-#   make clean        remove generated figures, charts, screenshots, derived data and the PDF
+#   make clean        remove generated figures, charts, screenshots, derived data and the PDFs
 #   make distclean    clean + remove benchmark.json and generated samples (slow to recreate)
 #
 # Variables:  PYTHON=...        interpreter (default: pyenv's, else python3)
@@ -20,11 +23,11 @@ TYPST ?= typst
 
 # a failed script must not leave a half-written target that looks up to date
 .DELETE_ON_ERROR:
-.PHONY: all pdf samples figures bench plots screenshots test rebench clean distclean help
+.PHONY: all pdf slides samples figures bench plots screenshots test rebench clean distclean help
 
 LIB    := $(wildcard lib/*.py)
 GUI    := $(wildcard gui/*.py)
-BASE   := $(wildcard samples/*.png samples/*.jpg)
+BASE   := $(wildcard samples/*.png samples/*.jpg samples/paper/*.jpg)
 STAMPS := .stamps
 BENCH  := report/data/benchmark.json
 
@@ -35,9 +38,10 @@ PLOTS_STAMP   := $(STAMPS)/plots
 SHOTS_STAMP   := $(STAMPS)/screenshots
 MVCVIDEO_STAMP := $(STAMPS)/mvc-video
 
-all: pdf
+all: pdf slides
 samples: $(SCENES_STAMP) $(VIDEO_STAMP)
 pdf: report/main.pdf
+slides: slides/main.pdf
 figures: $(FIGURES_STAMP)
 bench: $(BENCH)
 plots: $(PLOTS_STAMP)
@@ -86,6 +90,10 @@ report/main.pdf: report/main.typ report/template.typ report/refs.bib \
 		$(FIGURES_STAMP) $(PLOTS_STAMP) $(SHOTS_STAMP) $(MVCVIDEO_STAMP)
 	$(TYPST) compile report/main.typ $@
 
+# the slides read report/figures and report/data, hence the repository root
+slides/main.pdf: slides/main.typ $(FIGURES_STAMP) $(PLOTS_STAMP) $(MVCVIDEO_STAMP)
+	$(TYPST) compile --root . slides/main.typ $@
+
 test: samples
 	QT_QPA_PLATFORM=offscreen $(PYTHON) -m pytest
 
@@ -94,7 +102,7 @@ rebench:
 	$(MAKE) pdf
 
 clean:
-	rm -rf $(STAMPS) report/figures report/main.pdf
+	rm -rf $(STAMPS) report/figures report/main.pdf slides/main.pdf
 	rm -f $(filter-out $(BENCH),$(wildcard report/data/*.json))
 
 distclean: clean

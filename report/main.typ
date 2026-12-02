@@ -46,11 +46,11 @@
   Poisson image editing reconstructs a region of an image from a prescribed gradient field
   and the colours on the region's boundary by solving a Poisson equation with Dirichlet
   boundary conditions. We implement the complete method in Python: the discretisation of
-  the paper (a sparse, symmetric positive-definite system), six solvers including the two
-  used by the authors (Gauss-Seidel with successive over-relaxation and V-cycle multigrid),
+  the paper (a sparse, symmetric positive-definite system), seven solvers including the two
+  used by the authors,
   and every editing tool of the paper: seamless and mixed cloning, monochrome transfer,
   texture flattening, local illumination and colour changes, background decolourisation
-  and seamless tiling. A photo editor GUI exposes all tools interactively. We extend it with mean-value-coordinates cloning, which replaces the solve by a
+  and seamless tiling. A photo and video editor GUI exposes all tools interactively. We extend it with mean-value-coordinates cloning, which replaces the solve by a
   closed-form interpolant, and with seamless cloning of tracked subjects into video, comparing
   four strategies for temporal coherence. We derive the method from first principles, compare
   it with cut-and-paste, feathering and OpenCV, and analyse
@@ -311,8 +311,9 @@ size.
 = Numerical solution <sec:solvers>
 
 The system has one unknown per selected pixel — from a few thousand to millions — and three
-right-hand sides (the colour channels). We implemented six solvers; all solve the three
-channels together.
+right-hand sides (the colour channels). We implemented seven solvers; all solve the three
+channels together. Six of them handle any shape of $Omega$; the seventh, a fast sine-transform
+solver (@sec:dst), is restricted to rectangles but solves those exactly and fastest.
 
 == Sparse direct solution
 
@@ -368,14 +369,57 @@ The symmetric V-cycle is also an excellent preconditioner for CG (*MG-CG*), whic
 A test verifies that the preconditioner is symmetric and that one V-cycle reduces the residual
 by a factor of about ten (@tab:solvers).
 
-== Fast Poisson solver for rectangles
+== Fast Poisson solver for rectangles <sec:dst>
 
-For a rectangular $Omega$ away from the image border (seamless tiling, or rectangular
-selections), $A = T_h times.o I + I times.o T_w$ with
-$T = "tridiag"(-1, 2, -1)$. Its eigenvectors are the type-I discrete sine transform (DST)
-basis, with eigenvalues $2 - 2 cos(pi k \/ (m + 1))$. Transforming $bold(b)$, dividing by the
-eigenvalues and transforming back solves the system exactly in $O(n log n)$. The *auto* solver
-of the editor uses it whenever $Omega$ is such a rectangle.
+The solvers above treat $A$ as a general sparse matrix. When $Omega$ is a rectangle of
+$h times w$ pixels away from the image border, $A$ has much more structure, and the system
+can be solved *exactly* with two fast transforms. Such rectangles are common: seamless tiling
+always uses one, and a rectangle is the natural loose selection for mixed cloning, as in the
+two handwriting scenes of @tab:dst, one of which uses the inputs of the paper's Fig. 6.
+
+*Structure.* Every pixel of such an $Omega$ has $|N_p| = 4$, and the Dirichlet values of
+$partial Omega$ have already moved to $bold(b)$ (@eq:linear). Numbering the unknowns row by
+row, the matrix is the Kronecker sum of two 1D second-difference matrices,
+$ A = T_h times.o I_w + I_h times.o T_w, quad
+  T_m = "tridiag"(-1, 2, -1) in RR^(m times m), $
+with homogeneous Dirichlet conditions at both ends of every row and column.
+
+*Diagonalisation.* $T_m$ is diagonalised by the type-I discrete sine transform (DST-I). With
+$theta_k = pi k \/ (m + 1)$, the vectors
+$ (bold(s)_k)_j = sqrt(2 / (m + 1)) sin(j theta_k), quad j, k = 1, dots, m, $
+satisfy $T_m bold(s)_k = lambda_k bold(s)_k$ with
+$ lambda_k = 2 - 2 cos theta_k = 4 sin^2(theta_k \/ 2) > 0. $
+In the interior this follows from $sin((j - 1) theta) + sin((j + 1) theta) = 2 sin(j theta) cos theta$.
+At the two ends the missing neighbours would be $sin(0) = 0$ and
+$sin((m + 1) theta_k) = sin(pi k) = 0$, so the sine basis satisfies exactly the zero
+boundary condition of the system. The matrix $S_m = [bold(s)_1, dots, bold(s)_m]$ is
+symmetric and orthogonal, so it is its own inverse. For the Kronecker sum,
+$S = S_h times.o S_w$ gives $A = S Lambda S$ with the diagonal entries
+$Lambda_((k, l)) = lambda_k^((h)) + lambda_l^((w))$. Writing one channel of $bold(b)$ as an
+$h times w$ array $B$, the solution is
+$ hat(B) = S_h B S_w, quad
+  hat(X)_(k l) = hat(B)_(k l) / (lambda_k^((h)) + lambda_l^((w))), quad
+  X = S_h hat(X) S_w. $ <eq:dst>
+
+*Algorithm and cost.* The solver performs a forward 2D DST-I, one division per coefficient
+and an inverse 2D DST-I, about ten lines with `scipy.fft.dstn` in orthonormal scaling. A DST-I
+of length $m$ is computed by an FFT of length $2 (m + 1)$, so the whole solve costs
+$O(n log n)$ with a small constant. Unlike the other solvers it has no iterations, no
+tolerance, no set-up phase and no factorisation to store; the memory is $O(n)$, and the three
+colour channels are transformed together. The result is exact up to round-off: the relative
+residual stays below $10^(-14)$ at every size of @fig:scaling.
+
+*Screened variant.* The same diagonalisation solves $(A + mu I) bold(x) = bold(b)$ for any
+$mu >= 0$: only the divisor in @eq:dst changes, to $lambda_k + lambda_l + mu$. We use this
+for the blind temporal-consistency post-process of @sec:video.
+
+*When it applies.* $Omega$ must be a rectangle in which every pixel has four neighbours in
+$S$. The check is cheap ($|Omega| = h w$ and every diagonal entry of $A$ equals 4). The
+*auto* solver uses the DST whenever the check passes and sparse LU otherwise. For other
+shapes one could embed $Omega$ in its bounding box. OpenCV takes this route
+(@sec:implementations): it solves on the bounding rectangle, with the destination's gradients
+outside the mask. This is fast, but it changes pixels outside $Omega$ (@tab:quality), which
+the paper's formulation does not.
 
 #figure(
   {
@@ -402,10 +446,11 @@ of the editor uses it whenever $Omega$ is such a rectangle.
 
 = The editing tools <sec:tools>
 
-This section describes each tool of the paper together with our results. All inputs are freely
-licensed images bundled with scikit-image, plus one CC0 photograph of a glass of water (see
-_Data and reproducibility_); the grey brick wall and handwriting were
-tinted to obtain the colour images of the paper's Fig. 6. The selections are loose — a lasso,
+This section describes each tool of the paper together with our results. The inputs are
+freely licensed images bundled with scikit-image and one CC0 photograph of a glass of water,
+plus the two input images of the paper's Fig. 6 for a direct comparison (see
+#link(<sec:data>)[_Data and code_]). For our own version of Fig. 6, the grey brick wall and
+handwriting were tinted to obtain colour images like the paper's. The selections are loose — a lasso,
 an ellipse or a rectangle — as the method intends.
 
 == Seamless cloning and concealment
@@ -686,8 +731,8 @@ To make a rectangle tileable, the boundary values are made periodic,
 $f^*_"north" = f^*_"south" = (g_"north" + g_"south") \/ 2$ and likewise east/west, and
 $Delta f = Delta g$ is solved inside. Since the first and last rows (and columns) of the
 solution coincide, the periodic tile is the solution without its last row and column. Ω is an
-interior rectangle, so the DST solver applies. @fig:tiling repeats a swatch of fur and of wood
-three times in each direction.
+interior rectangle, so the DST solver of @sec:dst applies. @fig:tiling repeats a swatch of
+fur and of wood three times in each direction.
 
 #figure(
   panels(
@@ -832,7 +877,7 @@ $|Omega|$, while the factorisation grows faster, so the solve takes an increasin
   caption: [Stage shares for seamless cloning as |Ω| grows (sparse LU).],
 ) <fig:stages-size>
 
-== Solvers
+== Solvers <sec:solver-eval>
 
 @fig:scaling shows the total time of seamless cloning for disk-shaped selections of growing
 size with each solver, and @tab:solvers the empirical complexity exponents, which match the
@@ -840,7 +885,57 @@ theory: multigrid and MG-CG scale linearly (exponent #num(derived.exponents.mult
 CG and SOR like $n^(1.5)$, Jacobi worse still. Sparse LU is the fastest up to about
 $10^4$ unknowns; beyond that multigrid wins (#ms(bench.scaling.at(5).solvers.mgcg.total, d: 0)
 for MG-CG against #ms(bench.scaling.at(5).solvers.direct.total, d: 0) for LU at
-$3 times 10^5$ unknowns). For square regions the DST solver is faster still.
+$3 times 10^5$ unknowns).
+
+#{
+  let top = bench.scaling.at(5).solvers
+  let d = top.dst
+  [*The DST solver* is measured on squares with the same number of unknowns, since it does
+  not apply to disks. It is the fastest of our solvers at every size and scales as
+  $n^(#num(derived.exponents.dst, d: 2))$, as expected for $O(n log n)$. At
+  $3 times 10^5$ unknowns its solve stage takes #ms(d.stages.solve, d: 0), against
+  #ms(top.mgcg.stages.solve, d: 0) for MG-CG and #ms(top.direct.stages.solve, d: 0) for
+  sparse LU, and a complete clone takes #ms(d.total, d: 0). That is about the cost of a
+  _cached_ LU update of the same size (#ms(bench.interactive.at(5).direct.cached, d: 0),
+  @sec:interactive), with nothing to cache. At this point the solve is no longer the
+  bottleneck: assembling $A$ (#ms(d.stages.assemble, d: 0)) costs almost as much. The DST
+  needs only $bold(b)$, so assembly could be skipped for rectangles, which we have not
+  done.]
+}
+
+#{
+  let rows = json("data/dst.json")
+  let speed = rows.map(r => r.solvers.direct.solve_ms / r.solvers.dst.solve_ms)
+  let worst(m) = calc.max(..rows.map(r => r.solvers.at(m).max_abs_diff_vs_direct))
+  [@tab:dst repeats the comparison on real selections, the two rectangular handwriting
+  scenes. #if worst("dst") == 0 [The DST result is identical to the sparse LU result in every
+  8-bit pixel value] else [The DST result differs from the sparse LU result by at most
+  #worst("dst") grey levels], while MG-CG, which stops at a tolerance, differs by up to
+  #worst("mgcg"). The DST solve is
+  #num(calc.min(..speed), d: 0) to #num(calc.max(..speed), d: 0) times faster than LU's.]
+}
+
+#figure(
+  {
+    let names = (direct: "Sparse LU", mgcg: "MG-CG", dst: "DST")
+    let rows = ()
+    for r in json("data/dst.json") {
+      for (m, x) in r.solvers {
+        rows += (if m == "direct" { [#r.title (#sep(r.unknowns))] } else { [] }, names.at(m),
+          num(x.solve_ms, d: 1), num(x.total_ms, d: 1), str(x.max_abs_diff_vs_direct))
+      }
+    }
+    datatable(
+      columns: (1fr, auto, auto, auto, auto),
+      align: (left, left, right, right, right),
+      header: ([Scene (|Ω|)], [Solver], [Solve (ms)], [Total (ms)], [Max. diff.]),
+      ..rows,
+    )
+  },
+  caption: [Mixed cloning of the two rectangular selections with three solvers. Max. diff.:
+  largest difference from the sparse LU result over all pixels and channels (8-bit grey
+  levels).],
+) <tab:dst>
 
 #figure(
   image("figures/plots/scaling.svg", width: 100%),
@@ -875,7 +970,7 @@ second up to about $10^5$ unknowns, which is what makes the live preview of the 
   caption: [Time per update while dragging a selection of |Ω| pixels.],
 ) <fig:interactive>
 
-== Comparison with other implementations
+== Comparison with other implementations <sec:implementations>
 
 *The paper.* Pérez et al. report 0.4 s per system (per colour channel) for a disk of 60,000
 pixels on a Pentium 4 with Gauss-Seidel/SOR or multigrid. For the same problem our solve takes
@@ -1171,7 +1266,7 @@ translation by the placement offset.
   $|nabla O - nabla P_t|^2 + w |O - W O_(t-1)|^2$, where $W$ now warps with the optical flow
   of the cut-and-paste video and occluded pixels (failing a forward–backward check) are left
   free. Writing $O = P_t + e$ gives $(-Delta + w) e = w (W O_(t-1) - P_t)$ with $e = 0$ on the
-  rectangle, which we solve exactly with the DST solver of @sec:solvers.
+  rectangle, which we solve exactly with the screened DST solver of @sec:dst.
 
 Membrane averaging works with both Poisson and MVC membranes; the prior and the space-time
 problem need a linear solve; the blind post-process applies to every method, including
@@ -1276,6 +1371,8 @@ in @tab:quality.
   let sn = get("poisson", "none", true)
   let hr = get("poisson", "regularized", false)
   let sr = get("poisson", "regularized", true)
+  let mn = get("mvc", "none", false)
+  let ma = get("mvc", "average", false)
   let less(a, b, key) = num((1 - b.at(key) / a.at(key)) * 100, d: 0) + "%"
   [*Mixed cloning in video.* @tab:video-wall compares the ways of mixed-cloning the
   handwriting of @fig:video-wall. *Soft mixing* (@eq:soft-weight) improves every temporal
@@ -1289,9 +1386,15 @@ in @tab:quality.
   #num(sr.ms - hr.ms, d: 0) ms per frame for computing the weights. With the potential of
   @sec:mvc, *MVC* also handles mixed cloning. Each frame's potential $g'_t$ takes the place
   of $g_t$, so membrane averaging and the blind post-process apply to $f_t - g'_t$
-  unchanged. Its warping error is close to Poisson's, but its flicker and seam error are
-  measured against $g'_t$ rather than $g_t$, so they cannot be compared with the Poisson
-  rows.]
+  unchanged. Visually, MVC gives the cleaner result on this clip: Poisson mixed cloning (hard
+  choice, temporal prior) leaves dark smudges around the strokes that grow as the light
+  moves across the wall, while the MVC frames of @fig:video-wall stay free of them. The
+  warping error agrees frame by frame, where MVC reaches #num(mn.warp, d: 2) against
+  #num(hn.warp, d: 2) (hard) and #num(sn.warp, d: 2) (soft) for Poisson. With temporal
+  smoothing the order reverses: Poisson with the temporal prior and soft mixing reaches
+  #num(sr.warp, d: 2), against #num(ma.warp, d: 2) for MVC with membrane averaging. MVC's
+  flicker and seam error are measured against $g'_t$ rather than $g_t$, so they cannot be
+  compared with the Poisson rows.]
 }
 
 #figure(
@@ -1400,17 +1503,19 @@ hue changes (an option chooses by colour magnitude instead).
 
 We implemented Poisson image editing as described by Pérez, Gangnet and Blake: the guided
 interpolation framework, its discretisation into a sparse SPD system, the solvers used in the
-paper and four others, and all editing tools of the paper, available both as a Python library
+paper and five others, and all editing tools of the paper, available both as a Python library
 and as an interactive Qt editor. The derivations of @sec:gradient-domain
 are confirmed by tests that check the exact consequences of the theory, and the experiments
 show what the paper argues: Poisson editing removes seams without touching the destination
 outside the selection, mixed gradients handle holes and nearby structure, and the same
 machinery performs texture, illumination, colour and tiling edits. With multigrid the cost is
 linear in the size of the region, and caching the factorisation makes interactive cloning
-possible even in Python. Mean-value coordinates reach visually identical results with no solve
+possible even in Python. For the rectangular regions of tiling and loose rectangular
+selections, the sine-transform solver is exact and faster still, taking a fraction of the
+time of any other solver. Mean-value coordinates reach visually identical results with no solve
 at all and scale with the boundary length; in video, smoothing the correction along the
-tracked motion reduces the flicker of per-frame cloning by about a quarter. The main limitations — colour shifts under large boundary mismatches
-and the relative nature of gradient-domain colour edits — are inherent to the formulation.
+tracked motion reduces the flicker of per-frame cloning by about a quarter. The main limitations (colour shifts under large boundary mismatches
+and the relative nature of gradient-domain colour edits) are inherent to the formulation.
 
 #heading(numbering: none)[Data and code] <sec:data>
 
@@ -1419,7 +1524,9 @@ domain or CC0: the astronaut
 and Hubble deep field (NASA), the rocket (SpaceX), the coffee cup and cat (CC0, R. Michetti and
 S. van der Walt), and the brick, grass and gravel textures (CC0). The glass of water of
 @fig:glass is "coffee-cup-water-glass" by Pixel.la Free Stock Photos (CC0, via Wikimedia
-Commons), reduced to a quarter of its size.
+Commons), reduced to a quarter of its size. The handwriting and the orange wall used in
+@tab:dst are the input images of Fig. 6 of Pérez et al. @perez2003, extracted from the
+published paper for a direct comparison with its results; they are not freely licensed.
 
 Repository link: https://github.com/gautambhetanabhotla/dip-project
 

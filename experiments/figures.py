@@ -190,6 +190,17 @@ def fig_mixing(scenes) -> None:
     save("wall/mixed.jpg", lib.mixed_clone(src, dst, mask, off).image, box)
     save("wall/opencv_mixed.jpg", lib.opencv_seamless_clone(src, dst, mask, off, "mixed"), box)
 
+    # the same comparison on the inputs of the paper's Fig. 6
+    s = scenes["paper_fig6"]
+    d = s.load()
+    src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+    save("paper_fig6/source.jpg", draw_outline(src, mask, OUTLINE, 2))
+    save("paper_fig6/target.jpg", dst)
+    save("paper_fig6/naive.jpg", lib.naive_paste(src, dst, mask, off))
+    save("paper_fig6/seamless.jpg", lib.seamless_clone(src, dst, mask, off).image)
+    save("paper_fig6/averaged.jpg", lib.blended_clone(src, dst, mask, off, weight=0.5).image)
+    save("paper_fig6/mixed.jpg", lib.mixed_clone(src, dst, mask, off).image)
+
     s = scenes["galaxy_tower"]
     d = s.load()
     src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
@@ -217,11 +228,14 @@ def soft_mixing(scenes) -> list[dict]:
 
     For each mixing scene: RMS to the hard choice inside Ω, the detail kept,
     the share of edges whose two magnitudes are within a factor 2 (where the
-    hard choice is a close call), and the times.  Saves a 4x zoom of the
-    wall where the hard and the k = 1 results differ most.
+    hard choice is a close call), and the times.  Saves 4x zooms of the hard
+    and k = 1 results: on the wall where they differ most, on the glass over
+    the flutes, where the difference is easiest to see.
     """
     rows = []
-    for key in ("wall_writing", "galaxy_tower"):
+    # folder and fixed crop centre (y, x) in destination pixels; None: where they differ most
+    zooms = {"wall_writing": ("wall", None), "glass_gravel": ("glass", (302, 226))}
+    for key in ("wall_writing", "galaxy_tower", "glass_gravel"):
         s = scenes[key]
         d = s.load()
         src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
@@ -245,18 +259,54 @@ def soft_mixing(scenes) -> list[dict]:
         for name, img in images.items():
             diff = lib.image.as_float(img) - hard
             row["variants"][name]["rms"] = float(np.sqrt(np.mean(diff[full] ** 2)))
-        if key == "wall_writing":
-            diff = np.abs(lib.image.as_float(images["k1"]) - hard).sum(axis=-1)
-            y, x = np.unravel_index(np.argmax(cv2.blur(diff, (40, 40))), diff.shape)
+        if key in zooms:
+            folder, centre = zooms[key]
+            if centre is None:
+                diff = np.abs(lib.image.as_float(images["k1"]) - hard).sum(axis=-1)
+                centre = np.unravel_index(np.argmax(cv2.blur(diff, (40, 40))), diff.shape)
+            y, x = centre
             y = int(np.clip(y, 25, dst.shape[0] - 25))
             x = int(np.clip(x, 40, dst.shape[1] - 40))
             for name in ("hard", "k1"):
                 crop = lib.to_uint8(images[name])[y - 25:y + 25, x - 40:x + 40]
-                save(f"wall/zoom_{name}.png", np.kron(crop, np.ones((4, 4, 1), np.uint8)))
+                save(f"{folder}/zoom_{name}.png", np.kron(crop, np.ones((4, 4, 1), np.uint8)))
         rows.append(row)
         v = row["variants"]
         print(f"  soft mixing {key:13s} close calls {row['close_calls']:.0%}  " + "  ".join(
             f"{n}: rms {v[n]['rms']:.2f} detail {v[n]['detail']:.2f}" for n, _ in SOFT_VARIANTS))
+    return rows
+
+
+def dst_rectangles(scenes) -> list[dict]:
+    """The DST solver against sparse LU and MG-CG on the rectangular selections.
+
+    Mixed cloning of the two handwriting scenes, whose loose selections are
+    rectangles away from the image border.  For each solver: the time of the
+    solve stage and of the whole pipeline, the relative residual and the largest
+    difference of the 8-bit result from sparse LU.
+    """
+    rows = []
+    for key in ("wall_writing", "paper_fig6"):
+        s = scenes[key]
+        d = s.load()
+        src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+        row = {"key": key, "title": s.title, "solvers": {}}
+        reference = None
+        for method in ("direct", "mgcg", "dst"):
+            res, t = timed(lambda m=method: lib.mixed_clone(src, dst, mask, off, solver=m))
+            if reference is None:
+                reference = res.image
+            row["unknowns"] = res.n_unknowns
+            row["solvers"][method] = {
+                "total_ms": t * 1e3, "solve_ms": res.timings["solve"] * 1e3,
+                "residual": res.solve_info.residual,
+                "max_abs_diff_vs_direct": int(np.abs(res.image.astype(int)
+                                                     - reference.astype(int)).max())}
+        rows.append(row)
+        v = row["solvers"]
+        print(f"  DST {key:13s} |Ω| = {row['unknowns']}  " + "  ".join(
+            f"{m}: solve {v[m]['solve_ms']:.1f} ms, diff {v[m]['max_abs_diff_vs_direct']}"
+            for m in v))
     return rows
 
 
@@ -429,6 +479,7 @@ def main() -> None:
     write_json("cloning_quality.json", tables)
     fig_mixing(scenes)
     write_json("soft_mixing.json", soft_mixing(scenes))
+    write_json("dst.json", dst_rectangles(scenes))
     fig_glass(scenes)
     mono = fig_monochrome(scenes)
     info = fig_selection_editing(scenes)

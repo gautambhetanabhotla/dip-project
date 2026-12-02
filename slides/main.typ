@@ -54,7 +54,7 @@
   title: "Poisson Image Editing",
   subtitle: [Implementation, analysis and extensions],
   authors: "Gautam Bhetanabhotla (2023101032) · Bhuvi (2023112015)",
-  info: [Digital Image Processing: course project],
+  info: [Course project - Digital image processing],
 )
 
 // 1 ---------------------------------------------------------------------------
@@ -75,7 +75,7 @@
     Find $f$ on $Omega$ whose gradient is closest to a guidance field $bold(v)$:
     #grayed[$ min_f integral.double_Omega |nabla f - bold(v)|^2
       quad "s.t." quad f|_(partial Omega) = f^*|_(partial Omega) $]
-    Its Euler–Lagrange equation is a Poisson equation with Dirichlet conditions:
+    Its Euler-Lagrange equation is a Poisson equation with Dirichlet conditions:
     #grayed[$ Delta f = nabla dot bold(v) "over" Omega, quad
       f|_(partial Omega) = f^*|_(partial Omega) $]
   ][
@@ -120,37 +120,41 @@
 
 // 4 ---------------------------------------------------------------------------
 #slide(title: "Seamless and mixed cloning")[
-  #panels(columns: (1.5fr, 1.5fr, 2.12fr, 2.12fr, 2.12fr),
-    panel("concealment/naive.jpg", [paste]),
-    panel("concealment/poisson.jpg", [seamless]),
-    panel("wall/seamless.jpg", [wall: seamless]),
-    panel("wall/averaged.jpg", [averaged]),
-    panel("wall/mixed.jpg", [mixed]),
+  #panels(
+    panel("paper_fig6/source.jpg", [source and loose selection]),
+    panel("paper_fig6/seamless.jpg", [seamless]),
+    panel("paper_fig6/averaged.jpg", [averaged gradients]),
+    panel("paper_fig6/mixed.jpg", [mixed]),
   )
-  - *Seamless* ($bold(v) = nabla g$): inserts or conceals; the darker sky patch fits once
-    only its gradients are imported.
+  #set text(size: 17pt)
+  - *Seamless* ($bold(v) = nabla g$): the writing takes the wall's colour, but the flat
+    background comes along and #stress[erases the texture].
   - *Mixed*: per edge, keep the #stress[stronger] of $nabla f^*$ and $nabla g$, which keeps
-    the ink *and* the bricks. Averaging washes both out.
+    the ink *and* the wall. Averaging washes both out.
+  #note[Inputs of Fig. 6 of Pérez et al. (2003), run through our implementation.]
 ]
 
 // 5 ---------------------------------------------------------------------------
 #slide(title: "Extension: soft mixed cloning")[
+  #let glass = soft.find(x => x.key == "glass_gravel")
   #let wall = soft.find(x => x.key == "wall_writing")
-  #let tower = soft.find(x => x.key == "galaxy_tower")
   #let keep(x, n) = pct(x.variants.at(n).detail / x.variants.hard.detail)
-  The hard choice switches abruptly when both gradients are similar. Weight them instead:
-  #grayed[$ bold(v) = w nabla g + (1 - w) nabla f^*, quad
-    w = (|nabla g|^k) / (|nabla g|^k + |nabla f^*|^k) quad "(per edge)" $]
-  #cols(columns: (1.1fr, 1fr), gutter: 1.2em)[
-    #set text(size: 17pt)
-    - $k = 0$: averaging; $k -> infinity$: the paper's hard choice.
-    - $k = 1$ keeps #keep(wall, "k1") / #keep(tower, "k1") of the detail (averaging:
-      #keep(wall, "k0") / #keep(tower, "k0")) and removes switching artefacts.
+  #align(center, block(width: 94%, panels(columns: (0.923fr, 0.923fr, 1.6fr, 1.6fr),
+    panel("glass/mixed.jpg", [hard choice]),
+    panel("glass/soft.jpg", [soft, $k = 1$]),
+    panel("glass/zoom_hard.png", [hard: stones cut the flutes]),
+    panel("glass/zoom_k1.png", [soft: flutes stay continuous]),
+  )))
+  #cols(columns: (1fr, 1.15fr), gutter: 1.2em)[
+    #grayed[$ bold(v) = w nabla g + (1 - w) nabla f^* \
+      w = (|nabla g|^k) / (|nabla g|^k + |nabla f^*|^k) quad "per edge" $]
   ][
-    #panels(
-      panel("wall/zoom_hard.png", [hard: mortar notches the ink]),
-      panel("wall/zoom_k1.png", [soft, $k = 1$]),
-    )
+    #set text(size: 16pt)
+    - The hard choice switches abruptly where both gradients are similar: weight them.
+      $k = 0$: averaging; $k -> infinity$: hard choice.
+    - Glass on gravel: #pct(glass.close_calls) of strong edges are #stress[close calls]
+      (wall: #pct(wall.close_calls)). $k = 1$ keeps #keep(glass, "k1") of the detail
+      (averaging: #keep(glass, "k0")).
   ]
 ]
 
@@ -201,17 +205,26 @@
 #slide(title: "Extension: mean-value coordinates")[
   #let t = mvc.timing.last()
   #let w = mvc.mixed.find(x => x.key == "wall_writing")
-  #set text(size: 17pt)
-  - Farbman et al. (2009): replace the harmonic membrane by a #stress[closed-form]
-    interpolant of the boundary mismatch, so no linear solve.
-  - ≈ 2 grey levels RMS from Poisson; at #sep(t.n) px a placement takes
-    #ms(t.mvc.first) vs #ms(t.direct.first) (LU), then #ms(t.mvc.cached) per update.
-  - *Mixed cloning* has no potential; we clone a two-band blend $g'$ (base colour +
-    detail): RMS to Poisson #r(w.seamless.rms) → #r(w.two_band.rms) grey levels.
-  #align(center, block(width: 80%, panels(
-    panel("mvc/mixed_wall_writing_poisson.jpg", [Poisson mixed cloning]),
-    panel("mvc/mixed_wall_writing_two_band.jpg", [MVC, two-band potential]),
-  )))
+  #cols(columns: (1.1fr, 1fr), gutter: 1.2em)[
+    #grayed[#text(size: 15pt)[$ f = g + r, quad
+      r(bold(x)) = sum_(i=0)^(m-1) lambda_i (bold(x)) thin (f^* - g)(p_i) \
+      lambda_i = w_i / (sum_j w_j), quad
+      w_i = (tan(alpha_(i-1) \/ 2) + tan(alpha_i \/ 2)) / (||p_i - bold(x)||) $]]
+    #v(-0.3em)
+    #note[$p_i$: boundary pixels of $Omega$; $alpha_i$: angle $p_i, bold(x), p_(i+1)$.]
+    #panels(
+      panel("mvc/mixed_wall_writing_poisson.jpg", [Poisson mixed cloning]),
+      panel("mvc/mixed_wall_writing_two_band.jpg", [MVC, two-band potential]),
+    )
+  ][
+    #set text(size: 16pt)
+    - Farbman et al. (2009): replace the harmonic membrane by a #stress[closed-form]
+      interpolant of the boundary mismatch, so no linear solve.
+    - $lambda_i$ depend only on the shape of $Omega$: compute once, then each placement is
+      a matrix-vector product.
+    - *Mixed cloning* has no potential; we clone a two-band blend $g'$ (base colour +
+      detail).
+  ]
 ]
 
 // 9 ---------------------------------------------------------------------------
@@ -241,7 +254,7 @@
 ]
 
 // 10 --------------------------------------------------------------------------
-#slide(title: "Video: why cloning flickers, and four fixes")[
+#slide(title: "Fixing flickering")[
   #let get(b, t) = video.runs.find(x => x.blend == b and x.temporal == t)
   #let base = get("poisson", "none")
   #let red(t) = pct(1 - get("poisson", t).flicker / base.flicker)
@@ -253,9 +266,6 @@
       $partial Omega$.
     - *Temporal prior* (causal): screened solve towards the warped previous correction, \
       $(A + lambda I) bold(f) = bold(b) + lambda (bold(g) + W bold(c)_(t-1))$.
-    - *Space-time Poisson* (Wang et al., offline): 3D problem with motion-compensated
-      temporal edges.
-    - *Blind consistency* (Bonneel et al.): post-process for any method.
   ][
     #image(fig("video/flicker.svg"), width: 100%)
     #set text(size: 14pt)
@@ -272,8 +282,7 @@
     )
   ]
   #v(-0.4em)
-  #align(center, text(size: 17pt)[Flicker #stress[−#red("average") / −#red("regularized") /
-    −#red("spatiotemporal")] (averaging / prior / space-time); the seam is unchanged.])
+  #align(center, text(size: 17pt)[Flicker goes down by #stress[21-27%] on applying these methods.])
 ]
 
 // 11 --------------------------------------------------------------------------
@@ -285,8 +294,8 @@
   #let w(x) = r(x.warp)
   #cols(columns: (1.2fr, 1fr), gutter: 1.2em)[
     #panels(columns: 2,
-      panel("video/wall_1.jpg", [Poisson, frame 37]),
-      panel("video/wall_2.jpg", [Poisson, frame 72]),
+      panel("video/wall_1.jpg", [Poisson (hard), frame 37]),
+      panel("video/wall_2.jpg", [Poisson (hard), frame 72]),
       panel("video/wall_mvc_1.jpg", [MVC, frame 37]),
       panel("video/wall_mvc_2.jpg", [MVC, frame 72]),
     )
@@ -294,7 +303,7 @@
     #set text(size: 15pt)
     - Panning camera, moving light; the #stress[destination is tracked] so the ink stays on
       the bricks.
-    - *Poisson* mixed cloning leaves dark smudges that grow as the light moves.
+    - *Poisson* mixed cloning (hard) leaves dark smudges that grow as the light moves.
       #stress[MVC] with the two-band potential stays clean.
     - Warping error, frame by frame: MVC #w(mget("none")) vs Poisson #w(wget("none", false))
       (hard) / #w(wget("none", true)) (soft). With smoothing, Poisson + prior reaches
@@ -305,20 +314,17 @@
 ]
 
 // 12 --------------------------------------------------------------------------
-#slide(title: "Limitations and conclusion")[
+#slide(title: "Conclusion")[
   #cols(columns: (1fr, 2.2fr), gutter: 1.2em)[
     #panels(
-      panel("limitation/naive.jpg", [paste]),
+      panel("limitation/naive.jpg", [naive]),
       panel("limitation/seamless.jpg", [seamless]),
     )
   ][
     #set text(size: 17pt)
-    - *Limits:* a large boundary mismatch recolours the whole object; clipping; colour
+    - *Limitations:* a large boundary mismatch recolours the whole object; clipping; colour
       edits are relative to the boundary.
-    - Full implementation of Pérez et al.: 7 solvers, every tool, image and video editors,
-      128 tests.
-    - Seams removed #stress[without touching pixels outside Ω] — multigrid makes the cost
-      linear, caching makes editing interactive.
+    - Full implementation of the Pérez et al. paper: 7 solvers, every tool, image and video editors.
     - Extensions: soft mixing, MVC (incl. mixed cloning) and temporally coherent video.
   ]
 ]
