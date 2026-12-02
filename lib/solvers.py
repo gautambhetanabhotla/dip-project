@@ -36,6 +36,8 @@ SOLVER_LABELS = {
     "sor": "Red-black SOR",
     "jacobi": "Jacobi",
     "dst": "Fast sine transform (rectangles)",
+    "mvc": "Mean-value coordinates (MVC)",
+    "mvc-exact": "MVC, exact (every pixel)",
 }
 
 DEFAULT_TOL = 1e-6

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 import lib
+from lib.mvc import MVC_SOLVERS
 from lib.solvers import SOLVER_LABELS, FactorCache
 
 from .canvas import ImageCanvas
@@ -44,6 +45,11 @@ SAMPLES = ROOT / "samples"
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp)"
 SOURCE_ACCENT = QColor(80, 190, 255)
 TARGET_ACCENT = QColor(255, 110, 90)
+
+# Top-level windows opened from the photo editor that must outlive it (e.g. the
+# video editor). Holding them here keeps them from being garbage collected when
+# the photo editor closes; each removes itself when destroyed.
+_INDEPENDENT_WINDOWS: set[QMainWindow] = set()
 
 
 class MainWindow(QMainWindow):
@@ -103,7 +109,7 @@ class MainWindow(QMainWindow):
             layout.addWidget(canvas, 1)
             return box, label
 
-        src_box, self.source_title = panel("Source — select the region to clone", self.source_canvas)
+        src_box, self.source_title = panel("Source - select the region to clone", self.source_canvas)
         dst_box, self.target_title = panel("Destination", self.target_canvas)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(src_box)
@@ -150,9 +156,16 @@ class MainWindow(QMainWindow):
         self.maxiter_spin = QSpinBox()
         self.maxiter_spin.setRange(10, 100_000)
         self.maxiter_spin.setValue(5000)
+        self.suppress_check = QCheckBox("Ignore outlier boundary points")
+        self.suppress_check.setToolTip(
+            "Selective boundary suppression (Farbman et al. 2009, section 5.3): boundary "
+            "points whose mismatch is an outlier do not take part in the MVC membrane, "
+            "which removes smudging where the selection cuts through an object.")
+        self.suppress_check.toggled.connect(self._on_settings_changed)
         form.addRow("Method", self.solver_combo)
         form.addRow("Tolerance", self.tol_combo)
         form.addRow("Max. iterations", self.maxiter_spin)
+        form.addRow("MVC", self.suppress_check)
         for w in (self.solver_combo, self.tol_combo):
             w.currentIndexChanged.connect(self._on_settings_changed)
         layout.addWidget(solver_box)
@@ -192,7 +205,7 @@ class MainWindow(QMainWindow):
         form = QFormLayout(stats_box)
         self.stat_labels: dict[str, QLabel] = {}
         for key in (*lib.STAGES, "total", "unknowns", "solver", "iterations", "residual"):
-            label = QLabel("–")
+            label = QLabel("-")
             label.setAlignment(Qt.AlignmentFlag.AlignRight)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self.stat_labels[key] = label
@@ -234,6 +247,8 @@ class MainWindow(QMainWindow):
         self.act_commit = action("Commit result", self.commit, "Ctrl+Return")
         self.act_clear = action("Clear selection", self.clear_selection, "Escape")
         self.act_fit = action("Fit to window", self.fit_views, "F")
+        self.act_video = action("&Video editor…", self.open_video_editor, "Ctrl+Shift+V",
+                                tip="Clone a tracked subject from one video into another")
         for act in (self.act_apply, self.act_commit, self.act_clear, self.act_fit):
             self.addAction(act)
 
@@ -241,6 +256,8 @@ class MainWindow(QMainWindow):
         for act in (self.act_open_target, self.act_open_source, self.act_same, None,
                     self.act_load_mask, self.act_save_mask, None, self.act_save):
             file_menu.addSeparator() if act is None else file_menu.addAction(act)
+        file_menu.addSeparator()
+        file_menu.addAction(self.act_video)
         file_menu.addSeparator()
         file_menu.addAction(action("&Quit", self.close, QKeySequence.StandardKey.Quit))
         edit_menu = self.menuBar().addMenu("&Edit")
@@ -286,6 +303,8 @@ class MainWindow(QMainWindow):
         tools.addSeparator()
         tools.addAction(self.act_clear)
         tools.addAction(self.act_fit)
+        tools.addSeparator()
+        tools.addAction(self.act_video)
         self._update_actions()
 
     def _fill_examples(self, menu) -> None:
@@ -319,10 +338,28 @@ class MainWindow(QMainWindow):
         return values
 
     def solver_settings(self) -> tuple[str, dict[str, Any]]:
+        """The selected solver and its options."""
         solver = self.solver_combo.currentData()
         options = {"tol": self.tol_combo.currentData(), "maxiter": self.maxiter_spin.value(),
                    "cache": self.cache}
+        if solver in MVC_SOLVERS and self.suppress_check.isChecked():
+            options["suppress"] = "auto"
         return solver, options
+
+    def _update_solver_widgets(self) -> None:
+        """MVC needs v = grad g; iterative settings only matter for iterative solvers."""
+        allowed = OPERATIONS[self.operation].gradient_guidance
+        model = self.solver_combo.model()
+        for i in range(self.solver_combo.count()):
+            if self.solver_combo.itemData(i) in MVC_SOLVERS:
+                model.item(i).setEnabled(allowed)
+        if not allowed and self.solver_combo.currentData() in MVC_SOLVERS:
+            self.solver_combo.setCurrentIndex(self.solver_combo.findData("direct"))
+        solver = self.solver_combo.currentData()
+        self.suppress_check.setEnabled(solver in MVC_SOLVERS)
+        iterative = solver in ("cg", "sor", "jacobi", "multigrid", "mgcg")
+        self.tol_combo.setEnabled(iterative)
+        self.maxiter_spin.setEnabled(iterative)
 
     def set_tool(self, key: str) -> None:
         for canvas in (self.source_canvas, self.target_canvas):
@@ -363,15 +400,16 @@ class MainWindow(QMainWindow):
             self._param_widgets[p.key] = widget
             self.param_form.addRow(p.label, widget)
         self.param_box.setVisible(bool(params))
+        self._update_solver_widgets()
         cloning = op.needs_source
         self.target_canvas.selection_enabled = not cloning
         self.target_canvas.set_mask(self.target_canvas.mask)  # keep, but only shown when editing
         self.target_canvas.set_overlay_visible(not cloning and self.outline_check.isChecked())
         self.source_canvas.setEnabled(cloning)
-        self.source_title.setText("Source — select the region to clone" if cloning
+        self.source_title.setText("Source - select the region to clone" if cloning
                                   else "Source (not used by this operation)")
-        self.target_title.setText("Destination — drag the patch to place it" if cloning
-                                  else "Destination — select the region to edit")
+        self.target_title.setText("Destination - drag the patch to place it" if cloning
+                                  else "Destination - select the region to edit")
         self.show_combo.model().item(2).setEnabled(cloning)
         if not cloning and self.show_combo.currentData() == "naive":
             self.show_combo.setCurrentIndex(0)
@@ -409,6 +447,7 @@ class MainWindow(QMainWindow):
         self.request_compute()
 
     def _on_settings_changed(self, *_args) -> None:
+        self._update_solver_widgets()
         self.request_compute()
 
     def _on_outline_toggled(self, checked: bool) -> None:
@@ -665,8 +704,9 @@ class MainWindow(QMainWindow):
         info = result.solve_info
         name = SOLVER_LABELS.get(info.method, info.method)
         self.stat_labels["solver"].setText(name + (" (cached)" if info.cached else ""))
-        self.stat_labels["iterations"].setText(str(info.iterations) if info.iterations else "–")
-        self.stat_labels["residual"].setText(f"{info.residual:.1e}")
+        self.stat_labels["iterations"].setText(str(info.iterations) if info.iterations else "-")
+        residual = "-" if np.isnan(info.residual) else f"{info.residual:.1e}"
+        self.stat_labels["residual"].setText(residual)
 
     # ================================================================== display
     def displayed_image(self) -> np.ndarray | None:
@@ -802,6 +842,32 @@ class MainWindow(QMainWindow):
             "decolourisation, tiling)<br>Select the region directly on the destination.<br><br>"
             "<b>View</b>: mouse wheel zooms, middle button or the Pan tool (H) pans, F fits.<br>"
             "The <i>Pipeline timing</i> panel shows the time spent in every stage."))
+
+    def open_video_editor(self) -> None:
+        """Open (or raise) the video cloning window.
+
+        The video editor is an independent top-level window: it is owned by a
+        module-level registry rather than by this window, so closing the photo
+        editor leaves it open (the application quits once both are closed).
+        """
+        from .video_window import VideoWindow
+
+        win = getattr(self, "_video_window", None)
+        if win is None:
+            win = VideoWindow()
+            win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            _INDEPENDENT_WINDOWS.add(win)
+            win.destroyed.connect(lambda *_: self._forget_video_window(win))
+            self._video_window = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
+    def _forget_video_window(self, win) -> None:
+        """Drop references to a video window that has been closed and deleted."""
+        _INDEPENDENT_WINDOWS.discard(win)
+        if getattr(self, "_video_window", None) is win:
+            self._video_window = None
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self.worker.stop()

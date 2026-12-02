@@ -34,36 +34,33 @@
 #align(center)[
   #text(size: 22pt, weight: "semibold")[Poisson Image Editing]
   #v(-0.4em)
-  #text(size: 13pt, fill: muted)[Implementation and analysis of Pérez, Gangnet & Blake (SIGGRAPH 2003)]
-  #v(0.6em)
+  #text(size: 13pt, fill: muted)[Course project report: Digital image processing]
+
   #text(size: 11.5pt)[Gautam Bhetanabhotla (2023101032) · Bhuvi (2023112015)]
-  #v(-0.3em)
-  #text(size: 10pt, fill: muted)[Course project report — Digital Image Processing]
 ]
 #v(0.8em)
 
 #block(inset: (x: 1.2cm))[
   #set par(justify: true)
-  #text(weight: "semibold")[Abstract.]
+  #text(weight: "semibold")[Abstract:]
   Poisson image editing reconstructs a region of an image from a prescribed gradient field
   and the colours on the region's boundary by solving a Poisson equation with Dirichlet
   boundary conditions. We implement the complete method in Python: the discretisation of
   the paper (a sparse, symmetric positive-definite system), six solvers including the two
-  used by the authors (Gauss–Seidel with successive over-relaxation and V-cycle multigrid),
-  and every editing tool of the paper — seamless and mixed cloning, monochrome transfer,
+  used by the authors (Gauss-Seidel with successive over-relaxation and V-cycle multigrid),
+  and every editing tool of the paper: seamless and mixed cloning, monochrome transfer,
   texture flattening, local illumination and colour changes, background decolourisation
-  and seamless tiling. A Qt photo editor exposes all tools interactively, with live
-  previews made possible by reusing the matrix factorisation while the user drags a
-  selection. We derive the method from first principles, verify the implementation with
-  #(89) automated tests (including the exact properties predicted by the theory), compare
-  it with cut-and-paste, feathering, Laplacian-pyramid blending and OpenCV, and analyse
-  the run time of every stage of the pipeline. A 60,000-pixel region — the paper's timing
-  example, 0.4 s per colour channel on a Pentium 4 — takes
+  and seamless tiling. A photo editor GUI exposes all tools interactively. We extend it with mean-value-coordinates cloning, which replaces the solve by a
+  closed-form interpolant, and with seamless cloning of tracked subjects into video, comparing
+  four strategies for temporal coherence. We derive the method from first principles, compare
+  it with cut-and-paste, feathering and OpenCV, and analyse
+  the run time of every stage of the pipeline. A 60,000-pixel region (the paper's timing
+  example, 0.4 s per colour channel on a Pentium 4) takes
   #ms(bench.paper.mgcg.solve_per_channel) per channel with our multigrid solver.
 ]
 
 #v(0.5em)
-#outline(depth: 1, indent: 1.2em)
+#outline(depth: 1)
 #pagebreak()
 
 = Introduction
@@ -71,7 +68,7 @@
 A frequent image-editing task is to take an object from one photograph and place it in
 another. Copying the pixels directly almost never works: the two images differ in
 illumination, colour balance and texture, so the pasted region is surrounded by a visible
-seam (@fig:teaser, second panel). Feathering — blending with a blurred mask — hides the seam
+seam (@fig:teaser, second panel). Feathering hides the seam
 only by smearing both images across a band, and it does not adapt the colours of the inserted
 object to its new surroundings.
 
@@ -86,31 +83,19 @@ field, gives a whole family of local editing tools.
 
 #figure(
   panels(
-    panel("figures/insertion/source.jpg", [source $g$ and selection $Omega$]),
-    panel("figures/insertion/naive_full.jpg", [cut and paste]),
-    panel("figures/insertion/poisson_full.jpg", [seamless cloning (ours)]),
-    columns: (1fr, 1.5fr, 1.5fr),
+    panel("figures/teaser/source.jpg", [source $g$ and selection $Omega$]),
+    panel("figures/teaser/naive.jpg", [cut and paste]),
+    panel("figures/teaser/poisson.jpg", [seamless cloning (ours)]),
+    columns: 3,
   ),
-  caption: [Inserting a galaxy from the Hubble deep field into the night sky over a launch
-  pad. The cut-and-paste result shows the black background of the source; seamless cloning
-  keeps the structure of the galaxy and takes the colours at the border of the selection from
-  the destination.],
+  caption: [Inserting a cat's face into a cup of espresso. Cut and paste leaves a hard-edged
+  disc; seamless cloning keeps the features of the face and takes the colours at the border of
+  the selection from the crema, like latte art.],
 ) <fig:teaser>
 
-This report documents a complete implementation of the paper, carried out according to our
-project proposal:
+This report documents a complete implementation of the paper along with extensions from a few other papers, including seamless cloning in video and mean-value coordinates.
 
-- *Mathematical and technical analysis.* @sec:gradient-domain to @sec:solvers explain
-  gradient-domain processing, derive the Poisson formulation and its discretisation, and
-  discuss the boundary conditions and the numerical solution.
-- *Software.* A Python package `lib` (NumPy, SciPy sparse matrices, OpenCV for I/O and edge
-  detection) implements the algorithm, the sparse linear system and six solvers written from
-  scratch; a PySide6 (Qt) photo editor exposes every tool of the paper (@sec:software).
-- *Experimental evaluation.* @sec:evaluation compares Poisson editing with cut-and-paste and
-  other blending methods, compares the editing modes with each other, and analyses the run
-  time of each stage of the pipeline and of each solver.
-
-= Gradient-domain image processing <sec:gradient-domain>
+= Mathematical formalization and discretization <sec:gradient-domain>
 
 Classical image editing operates on pixel values directly. Gradient-domain methods operate on
 the derivatives of the image instead: they compute or modify a vector field that describes how
@@ -133,8 +118,6 @@ understood in a least-squares sense: we look for the image whose gradient is *cl
 prescribed field. This is exactly the variational problem studied next. The same idea underlies
 gradient-domain HDR compression @fattal2002, which works on the whole image with Neumann
 conditions; Poisson editing applies it to an arbitrary region with Dirichlet conditions.
-
-= Mathematical formulation <sec:formulation>
 
 == Guided interpolation
 
@@ -231,8 +214,8 @@ correction is harmonic and hence very smooth: it shifts colours and brightness g
 cannot create edges, which is why the result looks natural. Second, by the maximum principle
 the correction is bounded by the extreme values of the mismatch on $partial Omega$; a large
 mismatch (for instance a bright object pasted on a dark background) changes the colours of the
-whole object (@sec:limitations). @fig:correction shows the luminance of $tilde(f)$ for the
-galaxy of @fig:teaser: it varies smoothly between #num(corr.min, d: 0) and #num(corr.max, d: 0)
+whole object (@sec:limitations). @fig:correction shows the luminance of $tilde(f)$ when a
+galaxy from the Hubble deep field is cloned into the night sky over a launch pad: it varies smoothly between #num(corr.min, d: 0) and #num(corr.max, d: 0)
 grey levels.
 
 #figure(
@@ -246,8 +229,6 @@ grey levels.
   It is a smooth membrane that raises the black background of the source to the blue of the
   sky; the structure of the galaxy is carried unchanged by $g$.],
 ) <fig:correction>
-
-= Discretisation <sec:discretisation>
 
 == Discrete domain
 
@@ -307,12 +288,12 @@ differences. This identity lets us assemble $bold(b)$ for a whole image with arr
     columns: (auto, 1fr, auto),
     align: (left, left, center),
     header: ([Tool], [Discrete guidance $v_(p q)$], [Paper]),
-    [Membrane], [$0$], [eq. 1–2],
-    [Seamless cloning], [$g_p - g_q$], [eq. 9–11],
+    [Membrane], [$0$], [eq. 1-2],
+    [Seamless cloning], [$g_p - g_q$], [eq. 9-11],
     [Monochrome transfer], [$g_p - g_q$ with $g$ the luminance of the source], [Fig. 5],
     [Averaged gradients], [$w (g_p - g_q) + (1 - w)(f^*_p - f^*_q)$], [Fig. 6c],
-    [Mixed cloning], [$f^*_p - f^*_q$ if $|f^*_p - f^*_q| > |g_p - g_q|$, else $g_p - g_q$], [eq. 12–13],
-    [Texture flattening], [$f^*_p - f^*_q$ if an edge lies between $p$ and $q$, else 0], [eq. 14–15],
+    [Mixed cloning], [$f^*_p - f^*_q$ if $|f^*_p - f^*_q| > |g_p - g_q|$, else $g_p - g_q$], [eq. 12-13],
+    [Texture flattening], [$f^*_p - f^*_q$ if an edge lies between $p$ and $q$, else 0], [eq. 14-15],
     [Illumination change], [$alpha^beta |nabla f^*|^(-beta) (f^*_p - f^*_q)$ on $log f^*$], [eq. 16],
     [Colour change], [$g_p - g_q$ with $g = f^* dot.op (k_R, k_G, k_B)$], [Fig. 11],
     [Decolourisation], [$g_p - g_q$ with $g$ = colour image, $f^*$ = its luminance], [Fig. 11],
@@ -342,18 +323,18 @@ Because $A$ only depends on $Omega$, the editor also caches it: dragging the sou
 destination changes $bold(b)$ but not $A$, so each update costs two triangular solves
 (@sec:interactive).
 
-== Stationary iterations: Jacobi, Gauss–Seidel and SOR
+== Stationary iterations: Jacobi, Gauss-Seidel and SOR
 
 Splitting $A = D - L - U$, Jacobi iterates $bold(x) <- bold(x) + D^(-1)(bold(b) - A bold(x))$
-and Gauss–Seidel uses updated values immediately. Successive over-relaxation (SOR), one of the
-two solvers used in the paper, extrapolates each Gauss–Seidel update by a factor
+and Gauss-Seidel uses updated values immediately. Successive over-relaxation (SOR), one of the
+two solvers used in the paper, extrapolates each Gauss-Seidel update by a factor
 $omega in (1, 2)$. On an $m times m$ grid the Jacobi iteration matrix has spectral radius
-$rho_J = cos(pi \/ (m + 1)) approx 1 - pi^2 \/ (2 m^2)$, so Jacobi and Gauss–Seidel need
+$rho_J = cos(pi \/ (m + 1)) approx 1 - pi^2 \/ (2 m^2)$, so Jacobi and Gauss-Seidel need
 $O(m^2) = O(n)$ iterations, whereas SOR with Young's optimal factor
 $omega^* = 2 \/ (1 + sqrt(1 - rho_J^2))$ needs only $O(m)$. We estimate $rho_J$ from the
 bounding box of $Omega$.
 
-Gauss–Seidel is inherently sequential, which is slow in Python. With the 5-point stencil,
+Gauss-Seidel is inherently sequential, which is slow in Python. With the 5-point stencil,
 pixels with $x + y$ even only couple to pixels with $x + y$ odd, so in *red-black ordering*
 all pixels of one colour can be updated simultaneously; one SOR sweep becomes two vectorised
 half-sweeps $x_i <- x_i + omega (b_i - (A bold(x))_i) \/ A_(i i)$.
@@ -377,7 +358,7 @@ arbitrary masks:
   i.e. the correction vanishes outside $Omega$ like the error); *restriction* $P^T$.
 - *Coarse operators*: Galerkin products $A_(k+1) = P^T A_k P$. Because $P$ contains an identity
   block it has full column rank, so every $A_k$ stays SPD (9-point stencils).
-- *Smoother*: Gauss–Seidel in four-colour ordering by $(x mod 2, y mod 2)$, valid for 9-point
+- *Smoother*: Gauss-Seidel in four-colour ordering by $(x mod 2, y mod 2)$, valid for 9-point
   stencils; two sweeps before and after the coarse-grid correction, the post-smoother running
   the colours in reverse so that the V-cycle is symmetric.
 - *Coarsest level* (at most 400 unknowns): sparse LU.
@@ -517,7 +498,7 @@ inside $Omega$ drops from
 
 == Texture flattening
 
-Passing $nabla f^*$ through a sparse sieve that keeps only gradients at edges (eq. 14–15)
+Passing $nabla f^*$ through a sparse sieve that keeps only gradients at edges (eq. 14-15)
 washes out fine texture while the main structure survives. We use a Canny detector on the
 luminance; an edge "lies between" $p$ and $q$ if either pixel is an edge pixel. @fig:flatten
 shows the paper's Fig. 9 effect on a face: skin texture disappears, eyes, mouth and hair
@@ -630,11 +611,14 @@ The project consists of a library, a GUI, experiment scripts and tests:
     [`lib/system.py`], [assembly of $A$ and $bold(b)$ (@eq:linear), fully vectorised],
     [`lib/solvers.py`], [sparse LU, Jacobi, red-black SOR, CG, multigrid, MG-CG, DST; factorisation cache],
     [`lib/editing.py`], [the tools of @sec:tools, source alignment, per-stage timing],
-    [`lib/baselines.py`], [cut-and-paste, feathering, Laplacian pyramid, OpenCV wrappers],
+    [`lib/baselines.py`], [cut-and-paste, feathering, OpenCV wrappers],
     [`lib/metrics.py`], [energy of @eq:discrete-energy, band and Laplacian residuals],
-    [`gui/`], [PySide6 editor: canvases, selection tools, worker thread, dialogs],
+    [`lib/mvc.py`], [mean-value coordinates: boundary loops, adaptive mesh, hierarchical sampling (@sec:mvc)],
+    [`lib/video.py`, `lib/tracking.py`], [video clips; tracking the selection, placement (@sec:video)],
+    [`lib/video_editing.py`], [per-frame cloning, temporal coherence strategies, video measures],
+    [`gui/`], [PySide6 image and video editors: canvases, selection tools, worker threads, dialogs],
     [`experiments/`], [scenes, figures, benchmarks and charts of this report],
-    [`tests/`], [89 pytest tests],
+    [`tests/`], [128 pytest tests],
   ),
   caption: [Code organisation.],
 )
@@ -691,13 +675,13 @@ opens a preview of the repeated tile, and the *Examples* menu loads every scene 
 
 #figure(
   image("figures/gui/compare.png", width: 92%),
-  caption: [The comparison dialog for the edit of @fig:gui: four baselines and four Poisson
+  caption: [The comparison dialog for the edit of @fig:gui: baselines and Poisson
   modes with their run times.],
 ) <fig:gui-compare>
 
 == Verification
 
-The implementation is checked by 89 automated tests. Beyond routine checks, they verify
+The implementation is checked by 128 automated tests. Beyond routine checks, they verify
 properties that the theory predicts *exactly*:
 
 - the assembled matrix and right-hand side equal a literal, loop-based transcription of
@@ -714,7 +698,13 @@ properties that the theory predicts *exactly*:
   flattening equals the membrane, whose discrete Laplacian vanishes;
 - the solution minimises @eq:discrete-energy (random perturbations increase it), pixels
   outside $Omega$ are never modified, tiles are periodic, and the GUI loads and computes every
-  example.
+  example;
+- mean-value coordinates form a partition of unity and reproduce affine data exactly, with
+  holes and several components; MVC cloning absorbs affine offsets like Poisson cloning;
+- the trackers recover known translations to within a fraction of a pixel, forwards and
+  backwards from a middle key frame; on a static scene every temporal strategy reproduces the
+  per-frame result, a zero temporal weight gives exactly per-frame cloning, and on a noisy
+  destination every strategy reduces the flicker by at least 20%.
 
 = Experimental evaluation <sec:evaluation>
 
@@ -725,7 +715,7 @@ largest problems) and with a relative-residual tolerance of $10^(-6)$ for iterat
 == Comparison with cut-and-paste and other blending methods
 
 @fig:baselines compares seamless cloning with cut-and-paste, feathering (a Gaussian-blurred
-mask, $sigma = 6$ px), Laplacian-pyramid blending @burt1983 (five levels) and OpenCV's
+mask, $sigma = 6$ px) and OpenCV's
 `seamlessClone`. To quantify seams we compare each result with the structure an ideal
 composite should have — the source gradients on edges touching $Omega$ and the destination
 gradients elsewhere — in a band of 12 pixels around $Omega$, separately for edges crossing the
@@ -736,13 +726,12 @@ reports the results for three scenes.
   panels(
     panel("figures/insertion/naive.jpg", [cut and paste]),
     panel("figures/insertion/feathered.jpg", [feathering]),
-    panel("figures/insertion/pyramid.jpg", [Laplacian pyramid]),
     panel("figures/insertion/opencv.jpg", [OpenCV]),
     panel("figures/insertion/poisson.jpg", [Poisson (ours)]),
-    columns: 5,
+    columns: 4,
   ),
-  caption: [Baselines on the insertion of @fig:teaser (crops). Feathering and the pyramid
-  leave a dark halo of the source background around the galaxy.],
+  caption: [Baselines on the galaxy insertion of @fig:correction (crops). Feathering
+  leaves a dark halo of the source background around the galaxy.],
 ) <fig:baselines>
 
 #figure(
@@ -751,7 +740,7 @@ reports the results for three scenes.
     for scene in quality {
       rows.push(table.cell(colspan: 7, align: left, inset: (top: 6pt),
         text(weight: "semibold")[#scene.title (|Ω| = #sep(scene.unknowns))]))
-      for r in scene.rows {
+      for r in scene.rows.filter(r => r.method != "Laplacian pyramid") {
         let ours = r.method == "Poisson (ours)"
         let w = if ours { "semibold" } else { "regular" }
         rows += (
@@ -775,9 +764,9 @@ reports the results for three scenes.
 ) <tab:quality>
 
 The numbers make the trade-offs explicit. *Cut-and-paste* is exact inside and outside but
-concentrates the whole mismatch on the seam (21–56 grey levels per edge). *Feathering* and the
-*Laplacian pyramid* lower the seam error by spreading the mismatch across both sides of the
-boundary: they modify the destination *outside* the selection (the "long-range mixing" that the
+concentrates the whole mismatch on the seam (21-56 grey levels per edge). *Feathering*
+lowers the seam error by spreading the mismatch across both sides of the
+boundary: it modifies the destination *outside* the selection (the "long-range mixing" that the
 paper criticises), which shows up as halos in @fig:baselines. *Poisson editing* leaves every
 pixel outside $Omega$ untouched (outside error 0), has the lowest seam error of all methods that
 do so, and places the remaining error in the low-frequency correction inside $Omega$, where it
@@ -786,7 +775,7 @@ $10^(-13)$ — @eq:linear holds exactly; the values in the table come entirely f
 bits and from clipping, which affects about 11% of the pixels of $Omega$ in the first and third
 scenes (@sec:limitations). OpenCV solves a slightly different problem — the whole bounding
 rectangle with the destination gradients outside the mask — so it alters a few pixels outside
-$Omega$; its results agree with ours to 38–46 dB PSNR.
+$Omega$; its results agree with ours to 38-46 dB PSNR.
 
 == Comparison between the Poisson editing modes
 
@@ -810,8 +799,8 @@ The cost of all modes is identical: they share $A$ and differ only in the right-
 == Runtime analysis of each stage <sec:stages>
 
 @fig:stages breaks the run time of each tool into the six stages of @fig:pipeline, using the
-sparse direct solver on the scenes of @sec:tools (@tab:stages lists the absolute values). The
-solve dominates every operation (75–94% of the time). Assembly is the second largest stage;
+sparse direct solver on the scenes of @sec:tools. The
+solve dominates every operation (75-94% of the time). Assembly is the second largest stage;
 building the guidance field matters only for the illumination change (log transform and
 gradient norms) and, slightly, for texture flattening (Canny). Preparation, numbering of the
 domain and composition are negligible because all arrays are cropped to the region of interest.
@@ -821,25 +810,6 @@ domain and composition are negligible because all arrays are cropped to the regi
   caption: [Share of each pipeline stage per tool (sparse LU, factorisation included); the
   total time and the number of unknowns are printed on the right.],
 ) <fig:stages>
-
-#figure(
-  {
-    let rows = ()
-    for r in bench.stages {
-      let s = r.stages
-      rows += (r.title, sep(r.unknowns), num(s.prepare * 1000, d: 2), num(s.domain * 1000, d: 2),
-        num(s.guidance * 1000, d: 2), num(s.assemble * 1000, d: 2), num(s.solve * 1000, d: 1),
-        num(s.compose * 1000, d: 2), num(r.total * 1000, d: 1))
-    }
-    datatable(
-      columns: (1fr, auto, auto, auto, auto, auto, auto, auto, auto),
-      align: (left,) + (right,) * 8,
-      header: ([Scene], [|Ω|], [Prep.], [Domain], [Guid.], [Assem.], [Solve], [Comp.], [Total]),
-      ..rows,
-    )
-  },
-  caption: [Stage timings in milliseconds for the scenes of @fig:stages.],
-) <tab:stages>
 
 How the stages scale with the size of the selection is shown in @fig:stages-size for seamless
 cloning of disks of $10^3$ to $3 times 10^5$ pixels: everything except the solve is linear in
@@ -896,7 +866,7 @@ second up to about $10^5$ unknowns, which is what makes the live preview of the 
 == Comparison with other implementations
 
 *The paper.* Pérez et al. report 0.4 s per system (per colour channel) for a disk of 60,000
-pixels on a Pentium 4 with Gauss–Seidel/SOR or multigrid. For the same problem our solve takes
+pixels on a Pentium 4 with Gauss-Seidel/SOR or multigrid. For the same problem our solve takes
 #ms(bench.paper.sor.solve_per_channel, d: 0) per channel with red-black SOR,
 #ms(bench.paper.multigrid.solve_per_channel, d: 0) with multigrid and
 #ms(bench.paper.mgcg.solve_per_channel, d: 0) with MG-CG; the complete pipeline for all three
@@ -928,6 +898,307 @@ about $10^4$ unknowns and within a factor of #num(bench.implementations.rows.at(
   image("figures/plots/implementations.svg", width: 100%),
   caption: [Seamless cloning: our implementation against OpenCV's C++ implementation.],
 ) <fig:implementations>
+
+= Extensions: mean-value coordinates and video <sec:extensions>
+
+This section extends the implementation in two directions: a solver-free alternative to the
+Poisson solve, and cloning a moving subject from one video into another.
+
+== Mean-value coordinates <sec:mvc>
+
+For seamless cloning the Poisson solution is $f = g + tilde(f)$, where the correction
+$tilde(f)$ is the *harmonic* membrane interpolating the mismatch $f^* - g$ along
+$partial Omega$ (@eq:correction). Farbman et al. @farbman2009 observed that any smooth
+membrane with the same boundary values yields a visually similar seamless result, and proposed
+the mean-value interpolant @floater2003, which has a closed form. For boundary pixels
+$p_0, dots, p_(m-1)$ forming a closed polygon,
+$ r(bold(x)) = sum_(i=0)^(m-1) lambda_i (bold(x)) (f^* - g)(p_i), quad
+  lambda_i = w_i / (sum_j w_j), quad
+  w_i = (tan(alpha_(i-1) \/ 2) + tan(alpha_i \/ 2)) / (|| p_i - bold(x) ||), $ <eq:mvc>
+where $alpha_i$ is the angle $p_i, bold(x), p_(i+1)$, and $f = g + r$. The coordinates form a
+partition of unity and reproduce affine functions exactly (*linear precision*), so, like the
+harmonic membrane, they absorb any affine mismatch. They depend only on the shape of
+$Omega$: computed once per selection, every new placement costs one matrix-vector product
+instead of a solve. They are *not* harmonic, however: each pixel "sees" every boundary point
+along a straight line, even through concavities, so the two membranes differ where the
+boundary data vary sharply or the region is strongly concave.
+
+*Implementation.* The boundary loops are the pixels of $partial Omega$, traced as closed
+polygons per connected component; outer loops are oriented counter-clockwise and holes
+clockwise, which with signed angles gives coordinates for polygons with holes
+@hormann2006. We implement both accelerations of the paper. First, an *adaptive mesh*: grid
+points of spacing $h = 2, 4, 8, dots$ are placed where the distance to the boundary lies in
+$[1.5 h, 3 h)$, and together with the boundary pixels they are Delaunay-triangulated
+(@fig:mvc-mesh). Coordinates are computed only at the mesh vertices, and every pixel
+interpolates the vertex membrane linearly within its triangle. Second, *hierarchical boundary
+sampling*: the boundary is halved level by level until fewer than 16 points remain. For each
+vertex the hierarchy is descended from the coarsest level, and a sample $p_i^k$ is refined
+unless $||bold(x) - p_i^k|| > epsilon_"dist"$ and both angles to its neighbours at that level
+are below $epsilon_"ang"$, with the paper's thresholds
+$epsilon_"dist" = m \/ (16 dot 2.5^k)$ and $epsilon_"ang" = 0.75 dot 0.8^k$. The boundary
+values are low-pass filtered for each level to avoid aliasing. We also implement *selective
+boundary suppression* (the paper's section 5.3): boundary points whose mismatch is a robust
+outlier are given zero weight and the rest renormalised, which removes smudging where the
+selection cuts through an object. In the pipeline, building the coordinates replaces the
+assembly stage and evaluating the membrane replaces the solve. MVC is selectable wherever the
+guidance is the gradient of an image (seamless cloning, monochrome transfer, averaged
+gradients, colour change, decolourisation and tiling), but not for mixed cloning, texture
+flattening or illumination changes, whose guidance fields are not gradients.
+
+#figure(
+  panels(
+    image("figures/mvc/mesh.svg", width: 100%),
+    image("figures/mvc/membranes.svg", width: 100%),
+    columns: (1fr, 2fr),
+  ),
+  caption: [Left: adaptive mesh over the galaxy selection of @fig:correction and the hierarchical
+  boundary samples (red) used by one mesh vertex (blue), as in Fig. 3 of Farbman et al.
+  Right: the harmonic (Laplace) and mean-value membranes for that insertion and their
+  difference (luminance, grey levels).],
+) <fig:mvc-mesh>
+
+*Accuracy.* The tests confirm partition of unity and linear precision to $10^(-12)$, with
+holes and several components, both at every pixel and on the mesh. Hierarchical sampling adds
+an error of a fraction of a grey level. @tab:mvc compares MVC with the Poisson solution on
+the cloning scenes of @sec:tools. The RMS difference is about two grey levels, concentrated
+where the selection cuts through bright stars or folds of the fabric, where $f^* - g$ has
+spikes (@fig:mvc-mesh, right); the composites are visually indistinguishable, as the paper
+reports.
+
+#figure(
+  {
+    let data = json("data/mvc.json")
+    let rows = ()
+    for r in data.accuracy {
+      let m = r.mvc
+      let e = r.at("mvc-exact")
+      rows += (r.title, sep(r.unknowns), sep(m.boundary_points), sep(m.mesh_vertices),
+        num(m.samples_per_vertex, d: 0), num(m.rms, d: 2), num(m.p99, d: 1), num(e.rms, d: 2))
+    }
+    datatable(
+      columns: (1fr, auto, auto, auto, auto, auto, auto, auto),
+      align: (left,) + (right,) * 7,
+      header: ([Scene], [|Ω|], [$m$], [$V$], [$k$], [RMS], [P99], [Exact]),
+      ..rows,
+    )
+  },
+  caption: [Mean-value cloning against the Poisson solution: RMS and 99th percentile of the
+  difference inside Ω (grey levels), and the RMS when the coordinates are evaluated exactly at
+  every pixel instead of on the mesh. $m$: boundary points, $V$: mesh vertices, $k$: boundary
+  samples per vertex; a vertex uses a few dozen samples instead of the whole boundary.],
+) <tab:mvc>
+
+*Cost.* @fig:mvc-timing compares MVC with the sparse direct solver on the disks of
+@fig:scaling, distinguishing the first placement of a selection (building the coordinates or
+factorising $A$) from the following placements (re-using them while dragging). Because the
+mesh grows with the boundary length rather than the area, building the coordinates scales far
+better than factorising.
+#{
+  let t = json("data/mvc.json").timing.last()
+  [At #sep(t.n) unknowns the first placement takes #ms(t.mvc.first, d: 0) with MVC against
+  #ms(t.direct.first, d: 0) with LU, and each further placement #ms(t.mvc.cached, d: 0)
+  against #ms(t.direct.cached, d: 0); the mesh has #sep(t.mesh_vertices) vertices.]
+} For comparison, the paper reports 0.3 s of preprocessing and 92 updates per second for
+133,000 pixels on a 2009 CPU.
+
+#figure(
+  image("figures/mvc/timing.svg", width: 55%),
+  caption: [Seamless cloning of a disk with MVC and with sparse LU: first placement of a
+  selection and following placements (cached coordinates or factorisation).],
+) <fig:mvc-timing>
+
+== Seamless cloning in video <sec:video>
+
+*Problem.* Given a source clip containing a moving subject, a loose selection of the subject on
+one *key frame*, and a destination clip, we want to clone the subject into every destination
+frame so that each frame is seamless and the result is coherent over time. Either input may
+also be a still image. The pipeline has three steps: track the selection through the source,
+clone each frame, and make the per-frame corrections temporally coherent.
+
+*Tracking.* Since Poisson cloning needs only a loose selection, it suffices to move the
+key-frame selection with the subject. The motion between consecutive frames is estimated in
+the core of the selection (eroded, to reduce the influence of the background) by one of three
+methods. *Template matching* uses normalised cross-correlation with sub-pixel refinement and
+gives a translation. *KLT* tracks Shi–Tomasi corners @shi1994 with pyramidal Lucas–Kanade
+@lucas1981, keeps those that pass a forward–backward check, and fits a similarity
+(translation, rotation, scale) with RANSAC. *Dense optical flow* @farneback2003 warps the
+selection with the flow, so it may deform, and fits a robust similarity for the motion.
+Motions are accumulated forwards and backwards from the key frame, and for the rigid trackers
+they can be smoothed over time. The demo clip of @fig:video was synthesised from the Hubble
+image with a known motion, which gives the tracking errors of @tab:tracking. The subject is
+then placed in the destination either following its own motion, held in place, or attached to
+the destination, whose motion is tracked too (as for the handwriting of @fig:video-wall).
+
+#figure(
+  {
+    let rows = ()
+    for r in json("data/video.json").tracking {
+      rows += (r.label, num(r.ms, d: 1), num(r.mean, d: 2), num(r.max, d: 2))
+    }
+    datatable(
+      columns: (1fr, auto, auto, auto),
+      align: (left, right, right, right),
+      header: ([Tracker], [ms / frame], [Mean error (px)], [Max. error (px)]),
+      ..rows,
+    )
+  },
+  caption: [Error of the tracked centre of the galaxy against its known motion (72 frames;
+  the galaxy also turns by 6°, which template matching cannot represent).],
+) <tab:tracking>
+
+*Why per-frame cloning flickers.* Each frame $t$ is cloned as $f_t = g_t + c_t$, where the
+correction $c_t$ depends only on the mismatch along $partial Omega_t$. Camera noise, lighting
+changes, jitter of the selection and destination structure crossing the boundary all change
+that mismatch from frame to frame, and the membrane spreads every change over the whole
+subject, which then appears to flicker. Even a change of one pixel on the boundary moves the
+whole membrane. All temporal strategies below therefore act on the correction $c_t$, and they
+compare corrections along the motion of the subject: a point of the destination at frame $t$
+corresponds at frame $s$ to
+$ W_(t arrow s) = T(o_s) thin M_s thin M_t^(-1) thin T(-o_t), $
+where $M_t$ is the tracked motion of the subject (key frame to frame $t$) and $T(o_t)$ the
+translation by the placement offset.
+
+*Temporal coherence.* We implement four strategies.
+
++ *Membrane averaging* (Farbman et al. @farbman2009, section 5.1). The correction is a weighted
+  average of the current and the last $K = 8$ raw membranes, warped to the current frame,
+  with weights $Delta t^(-0.75)$. Older membranes are faded out towards the boundary, so that
+  the result still meets the destination there. The paper describes this reduction as "a
+  factor $2^(-d)$" with $d$ the normalised distance to the boundary; read literally this would
+  give older frames *more* weight at the boundary, so we use $1 - 2^(-8 d)$, which is 0 on
+  the boundary and approaches 1 inside.
++ *Temporal prior on the correction* (causal). Each frame minimises
+  $ sum_(chevron.l p, q chevron.r inter Omega_t != emptyset) (f_p - f_q - v_(p q))^2
+    + lambda sum_(p in Omega_t) (c_t (p) - (W c_(t-1))(p))^2 $
+  with the usual Dirichlet condition, i.e. the screened system
+  $(A + lambda I) bold(f) = bold(b) + lambda (bold(g) + W bold(c)_(t-1))$. The seam remains
+  exact; only the interior is pulled towards the previous correction.
++ *Space-time Poisson* (Wang et al. @wang2007, offline). The same energy is summed over the whole
+  clip, with temporal links to both neighbours, which is the 3D Poisson problem of video
+  gradient-domain editing with motion-compensated temporal edges. We solve it by block
+  Gauss–Seidel sweeps over time: each block is an exact 2D screened solve, so the energy
+  decreases monotonically.
++ *Blind temporal consistency* (Bonneel et al. @bonneel2015), a post-process for *any*
+  per-frame method $P_t$. In a rectangle around the subject the output minimises
+  $|nabla O - nabla P_t|^2 + w |O - W O_(t-1)|^2$, where $W$ now warps with the optical flow
+  of the cut-and-paste video and occluded pixels (failing a forward–backward check) are left
+  free. Writing $O = P_t + e$ gives $(-Delta + w) e = w (W O_(t-1) - P_t)$ with $e = 0$ on the
+  rectangle, which we solve exactly with the DST solver of @sec:solvers.
+
+Membrane averaging works with both Poisson and MVC membranes; the prior and the space-time
+problem need a linear solve; the blind post-process applies to every method, including
+OpenCV and feathering.
+
+*Measures.* We report three quantities. *Correction flicker* is the RMS change of the
+correction $f_t - g_t$ between consecutive frames, followed along the subject's motion: it
+measures exactly what the strategies smooth. The *temporal warping error* of Lai et al.
+@lai2018 is the RMS difference between a frame and the previous output warped by optical flow,
+around the subject. The *seam error* is the RMS gradient mismatch across $partial Omega_t$, as
+in @tab:quality.
+
+#figure(
+  grid(
+    columns: (1fr,) * 4, column-gutter: 5pt, row-gutter: 5pt,
+    ..range(4).map(i => image("figures/video/source_" + str(i) + ".jpg", width: 100%)),
+    ..range(4).map(i => image("figures/video/naive_" + str(i) + ".jpg", width: 100%)),
+    ..range(4).map(i => image("figures/video/result_" + str(i) + ".jpg", width: 100%)),
+  ),
+  caption: [Frames #json("data/video.json").times.map(t => str(t + 1)).join(", ") of the demo.
+  Top: the source clip with the selection tracked by KLT. Middle: cut and paste. Bottom:
+  Poisson cloning with membrane averaging; the camera zooms and the light fades while the
+  galaxy drifts over the rocket and a tower.],
+) <fig:video>
+
+#figure(
+  {
+    let v = json("data/video.json")
+    let names = (poisson: "Poisson", mvc: "MVC", opencv: "OpenCV",
+      feather: "Feathering", naive: "Cut and paste")
+    let temporal = ("none": "frame by frame", average: "membrane averaging",
+      regularized: "temporal prior", spatiotemporal: "space-time (offline)",
+      blind: "blind consistency")
+    let rows = ()
+    for r in v.runs.filter(r => r.blend != "pyramid") {
+      rows += (names.at(r.blend), temporal.at(r.temporal), num(r.ms, d: 1), num(r.flicker, d: 2),
+        num(r.warp, d: 2), num(r.seam, d: 2))
+    }
+    datatable(
+      columns: (auto, 1fr, auto, auto, auto, auto),
+      align: (left, left, right, right, right, right),
+      header: ([Blending], [Temporal strategy], [ms / frame], [Flicker], [Warping error],
+        [Seam error]),
+      ..rows,
+    )
+  },
+  caption: [Video cloning on the demo of @fig:video (#json("data/video.json").frames frames,
+  about #sep(json("data/video.json").unknowns) unknowns per frame, KLT tracking). Times
+  exclude tracking and the quality measures. Flicker is only comparable between the Poisson
+  and MVC rows: for the other methods $f_t - g_t$ is not a membrane.],
+) <tab:video>
+
+#{
+  let r = json("data/video.json").runs
+  let get(b, t) = r.find(x => x.blend == b and x.temporal == t)
+  let base = get("poisson", "none")
+  let pct(x) = num((1 - x.flicker / base.flicker) * 100, d: 0) + "%"
+  [*Results.* @tab:video and @fig:flicker show that all three correction-based strategies
+  reduce the flicker of per-frame Poisson cloning, by #pct(get("poisson", "average")) with
+  membrane averaging, #pct(get("poisson", "regularized")) with the temporal prior and
+  #pct(get("poisson", "spatiotemporal")) with the space-time problem, which sees both past
+  and future frames. They cost little: averaging and the prior add a few milliseconds per
+  frame, and the space-time problem roughly triples the time. The seam error rises only
+  slightly (from #num(base.seam, d: 2) to at most
+  #num(calc.max(..("average", "regularized", "spatiotemporal").map(t => get("poisson", t).seam)), d: 2)),
+  because only the interior is smoothed. The blind post-process instead gives the lowest
+  temporal warping error (#num(get("poisson", "blind").warp, d: 2) against
+  #num(base.warp, d: 2)): it makes the *output* follow the optical flow, which also suppresses
+  the frame-to-frame noise of the destination around the subject, but it does not reduce the
+  correction flicker as measured along the subject. MVC behaves like Poisson
+  (#num(get("mvc", "none").flicker, d: 2) without and #num(get("mvc", "average").flicker, d: 2)
+  with averaging). Cut and paste is fast and temporally stable but has a seam error more than
+  ten times larger.]
+}
+
+#figure(
+  image("figures/video/flicker.svg", width: 100%),
+  caption: [Correction flicker per frame for Poisson cloning with each strategy. The peaks of
+  per-frame cloning occur when the galaxy's boundary crosses the rocket and the tower.],
+) <fig:flicker>
+
+#figure(
+  panels(
+    panel("figures/video/wall_0.jpg", [frame 1]),
+    panel("figures/video/wall_1.jpg", [frame 37]),
+    panel("figures/video/wall_2.jpg", [frame 72]),
+    columns: 3,
+  ),
+  caption: [A still image mixed-cloned onto a wall filmed by a panning camera under a moving
+  light. The destination is tracked, so the handwriting stays attached to the bricks.],
+) <fig:video-wall>
+
+*The video editor.* `python -m gui --video` (or the *Video editor* button of the image editor,
+@fig:gui-video) loads two clips or images. The user draws the selection on any source frame,
+drags the patch on the destination, chooses the tracker, the placement, the blending method
+with its solver, and the temporal strategy with its parameters, and processes the clip in the
+background with a progress bar and cancellation. While editing, the current frame is
+previewed live with the cached factorisation or coordinates. The result can be played and
+compared with the destination and with cut and paste, and the statistics panel reports the
+measures above.
+
+#figure(
+  image("figures/gui/video.png", width: 100%),
+  caption: [The video editor on frame 41 of the demo: the tracked selection on the source
+  (left), the result with the dashed patch (right), and the settings for tracking, placement,
+  blending and temporal coherence.],
+) <fig:gui-video>
+
+*Limitations of the video extension.* The demo clips are synthesised from still photographs
+by a virtual camera, so their motion is known exactly but simpler than real footage. Tracking
+assumes the subject stays visible and moves rigidly (or smoothly, for the flow tracker).
+Temporal smoothing of the correction trades flicker against lag: when the light changes
+quickly, a smoothed membrane follows it late. We also do not optimise the blending boundary
+over time as Chen et al. @chen2013 do, which would remove the cause of many corrections
+rather than smoothing them.
 
 = Limitations <sec:limitations>
 
@@ -973,29 +1244,21 @@ hue changes (an option chooses by colour magnitude instead).
 We implemented Poisson image editing as described by Pérez, Gangnet and Blake: the guided
 interpolation framework, its discretisation into a sparse SPD system, the solvers used in the
 paper and four others, and all editing tools of the paper, available both as a Python library
-and as an interactive Qt editor. The derivations of @sec:formulation and @sec:discretisation
+and as an interactive Qt editor. The derivations of @sec:gradient-domain
 are confirmed by tests that check the exact consequences of the theory, and the experiments
 show what the paper argues: Poisson editing removes seams without touching the destination
 outside the selection, mixed gradients handle holes and nearby structure, and the same
 machinery performs texture, illumination, colour and tiling edits. With multigrid the cost is
 linear in the size of the region, and caching the factorisation makes interactive cloning
-possible even in Python. The main limitations — colour shifts under large boundary mismatches
+possible even in Python. Mean-value coordinates reach visually identical results with no solve
+at all and scale with the boundary length; in video, smoothing the correction along the
+tracked motion reduces the flicker of per-frame cloning by about a quarter. The main limitations — colour shifts under large boundary mismatches
 and the relative nature of gradient-domain colour edits — are inherent to the formulation.
 
 #heading(numbering: none)[Data and reproducibility] <sec:data>
 
 All images come from the scikit-image data set and are public domain or CC0: the astronaut
 and Hubble deep field (NASA), the rocket (SpaceX), the coffee cup and cat (CC0, R. Michetti and
-S. van der Walt), and the brick, grass and gravel textures (CC0). Every figure, table and
-chart is regenerated by
-
-```sh
-python -m experiments.scenes        # presets, masks and derived images
-python -m experiments.figures       # figures and quality metrics
-python -m experiments.benchmark     # timings (a few minutes)
-python -m experiments.plots         # charts
-QT_QPA_PLATFORM=offscreen python -m experiments.screenshots
-typst compile report/main.typ
-```
+S. van der Walt), and the brick, grass and gravel textures (CC0).
 
 #bibliography("refs.bib", title: "References", style: "ieee")

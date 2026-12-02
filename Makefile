@@ -4,6 +4,7 @@
 #
 #   make              build report/main.pdf (runs whatever is out of date)
 #   make test         run the test suite
+#   make samples      generate the demo inputs of the GUI (images and video clips)
 #   make rebench      force the benchmarks (e.g. after setting CHEIND_BENCH) and rebuild
 #   make clean        remove generated figures, charts, screenshots, derived data and the PDF
 #   make distclean    clean + remove benchmark.json and generated samples (slow to recreate)
@@ -19,7 +20,7 @@ TYPST ?= typst
 
 # a failed script must not leave a half-written target that looks up to date
 .DELETE_ON_ERROR:
-.PHONY: all pdf figures bench plots screenshots test rebench clean distclean help
+.PHONY: all pdf samples figures bench plots screenshots test rebench clean distclean help
 
 LIB    := $(wildcard lib/*.py)
 GUI    := $(wildcard gui/*.py)
@@ -28,11 +29,14 @@ STAMPS := .stamps
 BENCH  := report/data/benchmark.json
 
 SCENES_STAMP  := $(STAMPS)/scenes
+VIDEO_STAMP   := $(STAMPS)/video-scenes
 FIGURES_STAMP := $(STAMPS)/figures
 PLOTS_STAMP   := $(STAMPS)/plots
 SHOTS_STAMP   := $(STAMPS)/screenshots
+MVCVIDEO_STAMP := $(STAMPS)/mvc-video
 
 all: pdf
+samples: $(SCENES_STAMP) $(VIDEO_STAMP)
 pdf: report/main.pdf
 figures: $(FIGURES_STAMP)
 bench: $(BENCH)
@@ -46,6 +50,11 @@ help:
 $(SCENES_STAMP): experiments/scenes.py $(LIB) $(BASE)
 	@mkdir -p $(@D)
 	$(PYTHON) -m experiments.scenes
+	@touch $@
+
+# synthetic demo clips for the video window (samples/video/)
+$(VIDEO_STAMP): experiments/video_scenes.py $(LIB) $(SCENES_STAMP)
+	$(PYTHON) -m experiments.video_scenes
 	@touch $@
 
 # image panels and the quality metrics (report/data/{cloning_quality,figures_info,...}.json)
@@ -64,15 +73,20 @@ $(PLOTS_STAMP): experiments/plots.py experiments/plotting.py $(BENCH)
 	@touch $@
 
 # screenshots of the editor, rendered off-screen
-$(SHOTS_STAMP): experiments/screenshots.py $(GUI) $(LIB) $(SCENES_STAMP)
+$(SHOTS_STAMP): experiments/screenshots.py $(GUI) $(LIB) $(SCENES_STAMP) $(VIDEO_STAMP)
 	QT_QPA_PLATFORM=offscreen $(PYTHON) -m experiments.screenshots
 	@touch $@
 
+# mean-value coordinates and video: figures, timings and report/data/{mvc,video}.json
+$(MVCVIDEO_STAMP): experiments/mvc_video.py experiments/plotting.py $(LIB) $(VIDEO_STAMP)
+	$(PYTHON) -m experiments.mvc_video
+	@touch $@
+
 report/main.pdf: report/main.typ report/template.typ report/refs.bib \
-		$(FIGURES_STAMP) $(PLOTS_STAMP) $(SHOTS_STAMP)
+		$(FIGURES_STAMP) $(PLOTS_STAMP) $(SHOTS_STAMP) $(MVCVIDEO_STAMP)
 	$(TYPST) compile report/main.typ $@
 
-test:
+test: samples
 	QT_QPA_PLATFORM=offscreen $(PYTHON) -m pytest
 
 rebench:
@@ -85,4 +99,4 @@ clean:
 
 distclean: clean
 	rm -f $(BENCH)
-	rm -rf samples/derived samples/masks samples/presets.json
+	rm -rf samples/derived samples/masks samples/presets.json samples/video

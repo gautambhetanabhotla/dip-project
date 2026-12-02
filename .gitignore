@@ -10,3 +10,7 @@ report/figures/**/*.npy
 report/figures/**/*.svg
 .stamps/
 .vscode/settings.json
+samples/derived
+samples/masks
+samples/presets.json
+samples/video

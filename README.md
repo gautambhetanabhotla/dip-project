@@ -4,20 +4,23 @@
 - `gui/` — a PySide6 (Qt) photo editor exposing every tool of the paper
 - `experiments/` — scripts that produce every figure, table and chart of the report
 - `tests/` — pytest suite (`python -m pytest`)
-- `report/` — the Typst report (`typst compile report/main.typ`)
+- `report/` — the project report
 - `samples/` — public-domain / CC0 test images, demo selections and presets
 
 ## Setup
 
 ```sh
-pip install -r requirements.txt      # numpy, scipy, opencv-python-headless, PySide6, matplotlib, pytest
+pip install -r requirements.txt
 ```
 
-Launching the GUI:
+Launching the GUI (run `make samples` first to create the *Examples* inputs):
 
 ```sh
-python -m gui                         # or: python -m gui destination.jpg source.jpg
+python -m gui                         # image editor; or: python -m gui destination.jpg source.jpg
+python -m gui --video                 # video editor; or: python -m gui --video dest.mp4 source.mp4
 ```
+
+The image editor's *Video editor* button opens the video window as well.
 
 ## The library
 
@@ -35,6 +38,29 @@ print(res.solve_info)     # solver, iterations, residual, ...
 Every function takes `solver=` — `"direct"` (sparse LU, default), `"multigrid"`, `"mgcg"`,
 `"cg"`, `"sor"`, `"jacobi"`, `"dst"` (rectangles) or `"auto"` — and `solver_options=` (e.g.
 `{"tol": 1e-8}` or `{"cache": FactorCache()}` to reuse factorisations).
+
+`solver="mvc"` replaces the linear solve by **mean-value coordinates** (Farbman et al., *Coordinates
+for Instant Image Cloning*, 2009: adaptive mesh plus hierarchical boundary sampling;
+`"mvc-exact"` evaluates the coordinates at every pixel). It applies whenever the guidance is
+the gradient of an image (seamless cloning, monochrome transfer, averaged gradients, colour
+change, decolourisation, tiling); `solver_options={"suppress": "auto"}` enables the paper's
+selective boundary suppression.
+
+Video:
+
+```python
+from lib import tracking
+from lib.video import load_clip, write_video
+from lib.video_editing import VideoSettings, composite_video
+
+src, dst = load_clip("source.mp4", max_width=640), load_clip("destination.mp4", max_width=640)
+track = tracking.track(src.frames, mask, key=0, method="klt", smooth=2)
+offsets = tracking.placement_offsets(track, (dy, dx), "follow")
+result = composite_video(src, dst, track, offsets,
+                         VideoSettings(blend="poisson", temporal="average"))
+write_video("out.mp4", result.frames, dst.fps)
+print(result.stats)       # ms_per_frame, flicker, warp_error, seam, ...
+```
 
 ## Reproducing the report
 

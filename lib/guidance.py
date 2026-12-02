@@ -37,6 +37,7 @@ class GuidanceField:
 
     @property
     def shape(self) -> tuple[int, int, int]:
+        """Return the shape of the pixel grid (H, W, C)."""
         h, wm1, c = self.vx.shape
         return h, wm1 + 1, c
 
@@ -55,6 +56,7 @@ class GuidanceField:
         return div
 
     def scaled(self, factor: float | np.ndarray) -> "GuidanceField":
+        """Scale the field by a scalar or per-channel factor (``(C,)``)."""
         return GuidanceField(self.vx * factor, self.vy * factor)
 
     def __add__(self, other: "GuidanceField") -> "GuidanceField":
@@ -194,6 +196,8 @@ def compressed_gradients(
     alpha = alpha_scale * pixel_gradient_norm(log_image)[m].mean(axis=0)  # one α per channel
     nx, ny = edge_gradient_norm(grad)
     return (
-        GuidanceField(grad.vx * _attenuation(nx, alpha, beta), grad.vy * _attenuation(ny, alpha, beta)),
+        GuidanceField(
+            grad.vx * _attenuation(nx, alpha, beta), grad.vy * _attenuation(ny, alpha, beta)
+        ),
         alpha,
     )

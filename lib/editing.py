@@ -2,14 +2,14 @@
 
 Every operation follows the same pipeline, timed stage by stage:
 
-1. **prepare**  – convert to float, align the source with the destination and
+1. **prepare**  - convert to float, align the source with the destination and
    crop everything to the region of interest (bounding box of Ω plus a one
    pixel margin, which contains ∂Ω);
-2. **domain**   – number the unknowns of Ω and identify ∂Ω;
-3. **guidance** – build the guidance field ``v`` for the chosen operation;
-4. **assemble** – build the sparse system of eq. (7);
-5. **solve**    – solve it for every colour channel;
-6. **compose**  – write the solution back into the output image.
+2. **domain**   - number the unknowns of Ω and identify ∂Ω;
+3. **guidance** - build the guidance field ``v`` for the chosen operation;
+4. **assemble** - build the sparse system of eq. (7);
+5. **solve**    - solve it for every colour channel;
+6. **compose**  - write the solution back into the output image.
 
 Cropping to the region of interest does not change the problem: eq. (7) only
 involves pixels of Ω and their 4-neighbours.
@@ -17,12 +17,15 @@ involves pixels of Ω and their 4-neighbours.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 import numpy as np
+import scipy.sparse as sp
 
 from . import guidance as gd
+from . import mvc
 from .domain import Domain, bounding_box
 from .image import as_float, cast_like, gray3, luminance
 from .solvers import SolveInfo, solve
@@ -63,10 +66,12 @@ class EditResult:
 
     @property
     def n_unknowns(self) -> int:
+        """Number of unknowns in Ω (the size of the linear system)."""
         return int(self.mask.sum())
 
     @property
     def total_time(self) -> float:
+        """Total time spent in the pipeline (seconds)."""
         return sum(self.timings.values())
 
     @property
@@ -153,6 +158,8 @@ def guided_interpolation(
     solver_options: dict[str, Any] | None = None,
     x0: np.ndarray | None = None,
     timer: StageTimer | None = None,
+    source: np.ndarray | None = None,
+    prior: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, SolveInfo, Domain]:
     """Solve ``Δf = div v`` over Ω with ``f = f*`` on ∂Ω (paper eq. 4).
 
@@ -167,6 +174,14 @@ def guided_interpolation(
         its construction is timed as the ``guidance`` stage).
     x0:
         Optional initial guess on the full grid (used by iterative solvers).
+    source:
+        The image ``g`` when the guidance is its gradient ``v = ∇g``.  Required
+        by the mean-value-coordinates solvers (``"mvc"``, ``"mvc-exact"``),
+        which interpolate the mismatch ``f* - g`` instead of solving a system.
+    prior:
+        ``(weights, values)`` on the grid: adds ``Σ_p w_p (f_p - h_p)²`` to the
+        energy (a screened Poisson problem, used for temporal coherence in
+        video).  The system becomes ``(A + diag(w)) f = b + w h``.
 
     Returns
     -------
@@ -174,6 +189,8 @@ def guided_interpolation(
         ``(H, W, C)`` array equal to ``boundary`` off Ω and to the solution on Ω.
     """
     timer = timer if timer is not None else StageTimer()
+    if solver in mvc.MVC_SOLVERS:
+        return _mvc_path(boundary, omega, source, solver, solver_options, timer, prior)
     with timer.stage("domain"):
         domain = Domain.from_mask(omega)
     with timer.stage("guidance"):
@@ -181,15 +198,54 @@ def guided_interpolation(
     with timer.stage("assemble"):
         A = laplacian_matrix(domain)
         b = right_hand_side(domain, boundary, v)
+        key = domain.key
+        if prior is not None:
+            weights = np.asarray(prior[0], dtype=np.float64)[domain.ys, domain.xs]
+            if np.any(weights > 0):
+                A = (A + sp.diags_array(weights)).tocsr()
+                b = b + weights[:, None] * domain.gather(np.asarray(prior[1], np.float64))
+                digest = hashlib.blake2b(weights.tobytes(), digest_size=12).hexdigest()
+                key = f"{key}:prior:{digest}"
     with timer.stage("solve"):
         options = dict(solver_options or {})
-        options.setdefault("key", domain.key)
+        options.setdefault("key", key)
         if x0 is not None:
             options.setdefault("x0", domain.gather(np.asarray(x0, dtype=np.float64)))
         x, info = solve(A, b, solver, coords=(domain.ys, domain.xs), **options)
     with timer.stage("compose"):
         values = np.array(boundary, dtype=np.float64, copy=True)
         values[domain.ys, domain.xs] = x
+    return values, info, domain
+
+
+MVC_NEEDS_GRADIENT = (
+    "mean-value coordinates only apply when the guidance is the gradient of an image "
+    "(seamless cloning, monochrome transfer, averaged gradients, colour change, "
+    "decolourisation, tiling); use a Poisson solver for this operation"
+)
+
+
+def _mvc_path(boundary, omega, source, solver, solver_options, timer, prior):
+    """Mean-value cloning (Farbman et al. 2009): ``f = g + r`` with an MVC membrane ``r``."""
+    if source is None:
+        raise ValueError(MVC_NEEDS_GRADIENT)
+    if prior is not None:
+        raise ValueError("mean-value coordinates cannot take a temporal prior")
+    opts = dict(solver_options or {})
+    with timer.stage("domain"):
+        domain = Domain.from_mask(omega)
+    with timer.stage("guidance"):
+        g = as_float(source)
+        f_star = as_float(boundary)
+    with timer.stage("assemble"):  # the coordinates replace the system matrix
+        coords, info = mvc.cached_coordinates(
+            omega, mode=mvc.MVC_SOLVERS[solver], hierarchical=opts.get("hierarchical", True),
+            cache=opts.get("cache"), key=domain.key)
+    with timer.stage("solve"):
+        values, n_sup = mvc.apply_membrane(coords, f_star, g, domain,
+                                           suppress=opts.get("suppress"),
+                                           kappa=opts.get("kappa", 3.0))
+        info.extra["suppressed"] = n_sup
     return values, info, domain
 
 
@@ -221,6 +277,7 @@ def _clone(
     monochrome: bool,
     solver: str,
     solver_options: dict[str, Any] | None,
+    potential: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
 ) -> EditResult:
     timer = StageTimer()
     with timer.stage("prepare"):
@@ -238,6 +295,7 @@ def _clone(
     values, info, _ = guided_interpolation(
         f_star, omega, lambda _d: make_field(f_star, g),
         solver=solver, solver_options=solver_options, x0=g, timer=timer,
+        source=None if potential is None else potential(f_star, g),
     )
     return _finish(target, roi, omega, values, info, timer)
 
@@ -262,6 +320,7 @@ def seamless_clone(
     return _clone(
         source, target, mask, offset, lambda f, g: gd.import_gradients(g),
         monochrome=monochrome, solver=solver, solver_options=solver_options,
+        potential=lambda f, g: g,
     )
 
 
@@ -304,6 +363,7 @@ def blended_clone(
         source, target, mask, offset,
         lambda f, g: gd.blended_gradients(f, g, weight),
         monochrome=False, solver=solver, solver_options=solver_options,
+        potential=lambda f, g: weight * g + (1.0 - weight) * f,
     )
 
 
@@ -414,7 +474,7 @@ def color_change(
         g = f_star * k
     values, info, _ = guided_interpolation(
         f_star, omega, lambda _d: gd.import_gradients(g),
-        solver=solver, solver_options=solver_options, x0=g, timer=timer,
+        solver=solver, solver_options=solver_options, x0=g, timer=timer, source=g,
     )
     return _finish(image, roi, omega, values, info, timer)
 
@@ -439,7 +499,7 @@ def decolorize_background(
         g = as_float(image[roi])
     values, info, _ = guided_interpolation(
         f_star, omega, lambda _d: gd.import_gradients(g),
-        solver=solver, solver_options=solver_options, x0=g, timer=timer,
+        solver=solver, solver_options=solver_options, x0=g, timer=timer, source=g,
     )
     return _finish(grey, roi, omega, values, info, timer)
 
@@ -480,7 +540,7 @@ def seamless_tile(
         omega[1:-1, 1:-1] = True
     values, info, _ = guided_interpolation(
         f_star, omega, lambda _d: gd.import_gradients(g),
-        solver=solver, solver_options=solver_options, x0=g, timer=timer,
+        solver=solver, solver_options=solver_options, x0=g, timer=timer, source=g,
     )
     with timer.stage("compose"):
         tile_values = values[:-1, :-1]
@@ -506,6 +566,7 @@ def membrane_fill(
     values, info, _ = guided_interpolation(
         f_star, omega, lambda _d: gd.zero_field(f_star.shape),
         solver=solver, solver_options=solver_options, x0=f_star, timer=timer,
+        source=np.zeros_like(f_star),
     )
     return _finish(image, roi, omega, values, info, timer)
 

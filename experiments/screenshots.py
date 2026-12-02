@@ -53,6 +53,7 @@ def main() -> None:
     src, mask = w.scaled_source()
     items = comparisons("seamless", target=w.target, target_mask=None, source=src,
                         source_mask=mask, offset=w.offset(), params=w.params())
+    items = [item for item in items if item[0] != "Laplacian pyramid"]  # not in the report
     roi, _, omega = lib.align_source(src, mask, w.target.shape, w.offset())
     full = lib.image.as_float(w.target)[..., 0] < -1
     full[roi] = omega
@@ -71,6 +72,25 @@ def main() -> None:
     w.tile_dialog.grab().save(str(OUT / "tiling.png"))
     print("saved", OUT / "tiling.png")
     QTimer.singleShot(0, w.close)
+    settle(app)
+
+    from gui.video_window import VideoWindow
+
+    v = VideoWindow()
+    v.live_check.setChecked(False)
+    v.resize(1600, 900)
+    v.show()
+    v.load_preset("galaxy_launch")
+    if v._task is not None:  # the preset starts tracking in the background
+        v._task.join()
+    settle(app)
+    v.run_sync()
+    v.slider.setValue(40)
+    v.fit_views()
+    settle(app)
+    v.grab().save(str(OUT / "video.png"))
+    print("saved", OUT / "video.png")
+    v.close()
     settle(app)
 
 

@@ -72,3 +72,83 @@ def test_run_operation_matches_library(rng=np.random.default_rng(0)):
         else:
             res = run_operation(key, target=img, target_mask=mask, params=params)
         assert res.n_unknowns > 0
+
+
+def test_mvc_is_offered_only_for_gradient_operations(window):
+    window.load_preset("galaxy_sky")
+    window.solver_combo.setCurrentIndex(window.solver_combo.findData("mvc"))
+    result = window.run_sync()
+    assert result.solve_info.method == "mvc"
+    window.op_combo.setCurrentIndex(window.op_combo.findData("flatten"))
+    assert window.solver_combo.currentData() == "direct"
+    mvc_row = window.solver_combo.findData("mvc")
+    assert not window.solver_combo.model().item(mvc_row).isEnabled()
+
+
+def _clips():
+    from lib.video import Clip
+
+    rng = np.random.default_rng(0)
+    base = (rng.uniform(40, 200, (60, 80, 3))).astype(np.uint8)
+    source = Clip([np.roll(base, t, axis=1) for t in range(6)])
+    target = Clip([np.full((70, 90, 3), 100 + 5 * t, np.uint8) for t in range(6)])
+    return source, target
+
+
+@pytest.fixture
+def video_window(app):
+    from gui.video_window import VideoWindow
+
+    w = VideoWindow()
+    w.live_check.setChecked(False)
+    yield w
+    w.close()
+
+
+def test_video_window_processes_every_temporal_strategy(video_window):
+    w = video_window
+    source, target = _clips()
+    w.set_source(source)
+    w.set_target(target)
+    mask = np.zeros((60, 80), bool)
+    mask[20:40, 25:50] = True
+    w.source_canvas.set_mask(mask, notify=True)  # as if drawn with the rectangle tool
+    assert w.selection is not None and w.offset_key == (0, 0)
+    w.tracker_combo.setCurrentIndex(w.tracker_combo.findData("template"))
+    for blend in ("poisson", "mvc", "pyramid"):
+        w.blend_combo.setCurrentIndex(w.blend_combo.findData(blend))
+        for i in range(w.temporal_combo.count()):
+            w.temporal_combo.setCurrentIndex(i)
+            result = w.run_sync()
+            assert len(result.frames) == 6
+    assert w.track.method == "template"
+
+
+def test_video_window_drag_moves_every_frame(video_window):
+    w = video_window
+    source, target = _clips()
+    w.set_source(source)
+    w.set_target(target)
+    mask = np.zeros((60, 80), bool)
+    mask[20:40, 25:50] = True
+    w.source_canvas.set_mask(mask, notify=True)
+    w.target_canvas.patch.moveBy(7, 3)
+    assert w.offset_key == (3, 7)
+    assert all(o == (3, 7) for o in w.offsets())
+
+
+def test_video_editor_outlives_photo_editor(app):
+    from gui.main_window import _INDEPENDENT_WINDOWS
+
+    photo = MainWindow()
+    photo.show()
+    photo.open_video_editor()
+    video = photo._video_window
+    assert video is not None and video.parent() is None
+    photo.close()
+    assert video.isVisible(), "closing the photo editor must not close the video editor"
+    assert video in _INDEPENDENT_WINDOWS
+    video.close()
+    QtWidgets.QApplication.sendPostedEvents(None, 0)  # process deferred delete
+    assert video not in _INDEPENDENT_WINDOWS
+    assert photo._video_window is None

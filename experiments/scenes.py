@@ -2,10 +2,10 @@
 
 Running ``python -m experiments.scenes`` regenerates
 
-* ``samples/derived/*``  – images derived from the originals (a crop of the
+* ``samples/derived/*``  - images derived from the originals (a crop of the
   Hubble deep field and tinted versions of the grey brick / handwriting images);
-* ``samples/masks/*``    – the selections, as black/white PNGs;
-* ``samples/presets.json`` – one entry per scene, read by the GUI.
+* ``samples/masks/*``    - the selections, as black/white PNGs;
+* ``samples/presets.json`` - one entry per scene, read by the GUI.
 
 Offsets follow the library convention: source pixel ``(y, x)`` lands on
 destination pixel ``(y + dy, x + dx)``.
@@ -67,6 +67,11 @@ def make_derived() -> None:
                         interpolation=cv2.INTER_CUBIC)
     lib.save_image(DERIVED / "galaxy.png", galaxy)
 
+    cat = lib.load_image(SAMPLES / "chelsea.png")
+    # the cat's face, shrunk to fit inside the coffee cup
+    face = cv2.resize(cat[40:300, 60:380], None, fx=0.43, fy=0.43, interpolation=cv2.INTER_AREA)
+    lib.save_image(DERIVED / "cat_face.png", face)
+
     brick = lib.load_image(SAMPLES / "brick.png").astype(np.float64)[..., 0]
     tinted = np.stack([0.95 * brick + 30, 0.55 * brick + 15, 0.35 * brick + 10], axis=-1)
     lib.save_image(DERIVED / "brick_orange.png", tinted)
@@ -91,6 +96,17 @@ def build_scenes() -> tuple[list[Scene], dict[str, np.ndarray]]:
     rocket = _shape("rocket.jpg")
     galaxy = _shape("derived/galaxy.png")
     gc = galaxy[0] // 2  # the galaxy sits in the middle of its crop
+
+    face = _shape("derived/cat_face.png")
+    fy, fx = face[0] // 2, face[1] // 2
+    masks["cat_face"] = ellipse_mask(face, (fx, fy), (60, 47))
+    scenes.append(Scene(
+        "cat_coffee", "A cat in the coffee", "seamless",
+        target="coffee.png", source="derived/cat_face.png", source_mask="masks/cat_face.png",
+        offset=(139 - fy, 294 - fx),
+        description="Seamless cloning (§3, eq. 9-11): a cat's face is inserted into a cup of "
+                    "espresso and takes on the colour of the crema, like latte art.",
+    ))
 
     masks["galaxy"] = ellipse_mask(galaxy, (gc, gc), (62, 56))
     scenes.append(Scene(

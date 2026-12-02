@@ -2,17 +2,21 @@
 
 The package is organised along the paper:
 
-=====================  =====================================================
-:mod:`lib.domain`      discrete domain Ω, its boundary ∂Ω, unknown numbering
-:mod:`lib.guidance`    guidance vector fields (eq. 9-16)
-:mod:`lib.system`      sparse linear system of eq. (7)
-:mod:`lib.solvers`     direct, Jacobi, SOR, CG, multigrid and DST solvers
-:mod:`lib.editing`     seamless/mixed cloning, monochrome transfer, texture
-                       flattening, illumination and colour changes, tiling
-:mod:`lib.baselines`   cut-and-paste, feathering, pyramid blending, OpenCV
-:mod:`lib.metrics`     energy of eq. (6) split into seam / interior terms
-:mod:`lib.timing`      per-stage timing of the pipeline
-=====================  =====================================================
+=========================  =====================================================
+:mod:`lib.domain`          discrete domain Ω, its boundary ∂Ω, unknown numbering
+:mod:`lib.guidance`        guidance vector fields (eq. 9-16)
+:mod:`lib.system`          sparse linear system of eq. (7)
+:mod:`lib.solvers`         direct, Jacobi, SOR, CG, multigrid and DST solvers
+:mod:`lib.mvc`             mean-value coordinates cloning (Farbman et al. 2009)
+:mod:`lib.editing`         seamless/mixed cloning, monochrome transfer, texture
+                           flattening, illumination and colour changes, tiling
+:mod:`lib.baselines`       cut-and-paste, feathering, pyramid blending, OpenCV
+:mod:`lib.metrics`         energy of eq. (6) split into seam / interior terms
+:mod:`lib.timing`          per-stage timing of the pipeline
+:mod:`lib.video`           video clips: reading and writing
+:mod:`lib.tracking`        following a selected subject through a video
+:mod:`lib.video_editing`   cloning into video with temporal coherence
+=========================  =====================================================
 
 Quick start::
 
@@ -57,6 +61,7 @@ from .metrics import guidance_energy
 from .solvers import SOLVER_LABELS, FactorCache, SolveInfo, solve
 from .system import assemble, laplacian_matrix, right_hand_side
 from .timing import STAGES, StageTimer
+from . import mvc, tracking, video, video_editing
 
 __all__ = [
     "Domain", "EditResult", "FactorCache", "GuidanceField", "SOLVER_LABELS", "STAGES",
@@ -68,5 +73,5 @@ __all__ = [
     "opencv_illumination_change", "opencv_seamless_clone", "opencv_texture_flattening",
     "polygon_mask", "pyramid_blend", "rectangle_mask", "right_hand_side", "save_image",
     "save_mask", "seamless_clone", "seamless_tile", "solve", "stroke_mask",
-    "texture_flatten", "tile_image", "to_uint8",
+    "texture_flatten", "tile_image", "to_uint8", "mvc", "tracking", "video", "video_editing",
 ]

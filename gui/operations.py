@@ -34,6 +34,7 @@ class Operation:
     reference: str  # where it is described in the paper
     help: str
     params: tuple[Param, ...] = field(default_factory=tuple)
+    gradient_guidance: bool = True  # v = grad g, so mean-value coordinates apply
 
 
 SCALE = Param("scale", "Source scale", "float", 1.0, 0.1, 4.0, 0.05, 2,
@@ -51,6 +52,7 @@ OPERATIONS: dict[str, Operation] = {op.key: op for op in [
         "objects with holes, transparent objects or objects next to destination structure.",
         (Param("per_channel", "Choose per channel", "bool", True,
                tooltip="Unchecked: choose by colour-vector magnitude (avoids hue shifts)"),),
+        gradient_guidance=False,
     ),
     Operation(
         "monochrome", "Monochrome transfer", "Cloning", True, "§3, Fig. 5",
@@ -70,6 +72,7 @@ OPERATIONS: dict[str, Operation] = {op.key: op for op in [
         (Param("low_threshold", "Canny low threshold", "int", 30, 0, 500, 5, 0),
          Param("high_threshold", "Canny high threshold", "int", 90, 0, 500, 5, 0),
          Param("edge_dilation", "Edge dilation (px)", "int", 0, 0, 5, 1, 0)),
+        gradient_guidance=False,
     ),
     Operation(
         "illumination", "Local illumination change", "Selection editing", False, "§4, eq. (16)",
@@ -77,6 +80,7 @@ OPERATIONS: dict[str, Operation] = {op.key: op for op in [
         "tames specular highlights.",
         (Param("alpha", "α (× mean gradient)", "float", 0.2, 0.01, 2.0, 0.05, 2),
          Param("beta", "β", "float", 0.2, 0.0, 1.0, 0.05, 2)),
+        gradient_guidance=False,
     ),
     Operation(
         "color", "Local colour change", "Selection editing", False, "§4, Fig. 11 (right)",
@@ -176,6 +180,8 @@ def comparisons(
             ("Laplacian pyramid", lambda: lib.pyramid_blend(s, target, m, offset)),
             ("OpenCV seamlessClone", lambda: lib.opencv_seamless_clone(s, target, m, offset)),
             ("Seamless cloning", lambda: lib.seamless_clone(s, target, m, offset).image),
+            ("Mean-value coordinates", lambda: lib.seamless_clone(
+                s, target, m, offset, solver="mvc").image),
             ("Mixed cloning", lambda: lib.mixed_clone(s, target, m, offset).image),
             ("Averaged gradients", lambda: lib.blended_clone(s, target, m, offset).image),
             ("Monochrome transfer", lambda: lib.monochrome_transfer(s, target, m, offset).image),

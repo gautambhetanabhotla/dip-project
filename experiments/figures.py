@@ -103,6 +103,22 @@ def cloning_comparison(scene, data) -> dict:
             "rows": rows, "outputs": outputs}
 
 
+def fig_teaser(scenes) -> None:
+    """The three panels of the introductory figure."""
+    s = scenes["cat_coffee"]
+    d = s.load()
+    src, dst, mask, off = d["source"], d["target"], d["source_mask"], s.offset
+    box = (10, 290, 90, 510)  # the cup
+    # outline the selection on the full-resolution photograph the face was cut from
+    cat = lib.load_image(ROOT / "samples" / "chelsea.png")
+    face = cv2.resize(mask.astype(np.uint8), (320, 260), interpolation=cv2.INTER_NEAREST)
+    selection = np.zeros(cat.shape[:2], bool)
+    selection[40:300, 60:380] = face > 0
+    save("teaser/source.jpg", draw_outline(cat, selection, OUTLINE, 3))
+    save("teaser/naive.jpg", lib.naive_paste(src, dst, mask, off), box)
+    save("teaser/poisson.jpg", lib.seamless_clone(src, dst, mask, off).image, box)
+
+
 def fig_insertion(scenes) -> dict:
     s = scenes["galaxy_sky"]
     d = s.load()
@@ -328,6 +344,7 @@ def fig_correction_plot() -> None:
 def main() -> None:
     write_presets()
     scenes = load_scenes()
+    fig_teaser(scenes)
     tables = [fig_insertion(scenes)]
     tables += fig_concealment(scenes)
     write_json("cloning_quality.json", tables)
