@@ -1530,4 +1530,23 @@ published paper for a direct comparison with its results; they are not freely li
 
 Repository link: https://github.com/gautambhetanabhotla/dip-project
 
+#heading(numbering: none)[Individual contributions]
+
+This was a pair programming and brainstorming effort, as a result of which the individual contributions
+are not very well-defined. Overall, we have put in equal amounts of effort in.
+
+There are some sections that we individually put more effort in:
+
+== Bhuvi (2023112015)
+
+- Implementing the different linear system solvers, and the Poisson solution
+- Comparing their performances
+- Implementing all the other tools in the paper (illumination changes, seamless tiling, etc.)
+
+== Gautam (2023101032)
+
+- Implementing mean value cloning
+- Extending all the previous cloning techniques to video (including implementing object tracking)
+- Building the photo and video editor GUIs
+
 #bibliography("refs.bib", title: "References", style: "ieee")
